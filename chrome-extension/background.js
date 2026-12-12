@@ -66,7 +66,7 @@ async function browseTab(cfg,url,cmd){
 async function execute(cfg,cmd){
  check(cmd);
  if(cmd.action==='transport'){
-   const valid=['play','pause','next','previous','shuffle_on','shuffle_off','repeat_all','repeat_off'];
+   const valid=['play','pause','next','previous','shuffle_on','shuffle_off','shuffle_toggle','repeat_all','repeat_one','repeat_off','repeat_toggle'];
    if(!valid.includes(cmd.media))throw Error('지원하지 않는 명령');
    const t=await chrome.tabs.get(cfg.player);if(!isMusic(t.url))throw Error('음악 탭 다시 연결 필요');
    return sendMusic(cfg.player,{type:'execute',action:'transport',media:cmd.media,expires:cmd.expires});

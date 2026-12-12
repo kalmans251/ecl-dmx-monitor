@@ -16,7 +16,7 @@ CHARTS={
     "library":("보관함", BASE+"/library"),
 }
 ACTIONS={"open","list","search","track","all","shuffle","playlist"}
-MEDIA_ACTIONS={"play","pause","next","previous","shuffle_on","shuffle_off","repeat_all","repeat_off"}
+MEDIA_ACTIONS={"play","pause","next","previous","shuffle_on","shuffle_off","shuffle_toggle","repeat_all","repeat_one","repeat_off","repeat_toggle"}
 ID=re.compile(r"[A-Za-z0-9_-]{1,150}\Z")
 TOKEN=re.compile(r"[0-9a-f]{32}\Z")
 ROWS="ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer, ytmusic-playlist-panel-video-renderer"
@@ -106,6 +106,8 @@ def clean_state(data):
         out[k]=float(v) if type(v) in (int,float) and math.isfinite(v) and 0<=v<=864000 else 0
     caps=data.get("capabilities")
     out["capabilities"]={k:isinstance(caps,dict) and caps.get(k) is True for k in MEDIA_ACTIONS}
+    out["shuffle"]=data.get("shuffle") if type(data.get("shuffle")) is bool else None
+    out["repeat"]=data.get("repeat") if data.get("repeat") in ("off","all","one") else None
     return out
 
 class YouTubeMusic:

@@ -13,30 +13,121 @@ function validLink(link){try{const u=new URL(link,BASE);return u.origin===BASE&&
 const CONTROL={
  play:['#play-pause-button','.play-pause-button','[aria-label="Play"]','[aria-label="재생"]','[title="Play"]','[title="재생"]'],
  pause:['#play-pause-button','.play-pause-button','[aria-label="Pause"]','[aria-label="일시중지"]','[aria-label="일시정지"]','[title="Pause"]'],
- next:['#next-button','.next-button','[aria-label="Next"]','[aria-label="Next track"]','[aria-label="다음 곡"]','[aria-label="다음"]','[title="Next"]','[title="다음 곡"]'],
- previous:['#previous-button','.previous-button','[aria-label="Previous"]','[aria-label="Previous track"]','[aria-label="이전 곡"]','[aria-label="이전"]','[title="Previous"]','[title="이전 곡"]']
+ next:['#next-button','.next-button','#next-track-button','.next-track-button','[data-testid="next-button"]'],
+ previous:['#previous-button','.previous-button','#previous-track-button','.previous-track-button','#prev-button','.prev-button'],
+ shuffle:['#shuffle-button','.shuffle-button','#shuffle','.shuffle'],
+ repeat:['#repeat-button','.repeat-button','#repeat','.repeat']
 };
+const labels={
+ next:/^(next(?: track| song| video)?|다음(?:\s*곡|\s*노래|\s*트랙|\s*동영상)?)(?:\s*[\(\[].*)?$/i,
+ previous:/^(previous(?: track| song| video)?|이전(?:\s*곡|\s*노래|\s*트랙|\s*동영상)?)(?:\s*[\(\[].*)?$/i,
+ shuffle:/shuffle|셔플|무작위|랜덤/i,
+ repeat:/repeat|반복/i
+};
+const iconNames={next:/skip[-_: ]?next|next[-_: ]?track/i,previous:/skip[-_: ]?previous|previous[-_: ]?track/i,shuffle:/shuffle/i,repeat:/repeat/i};
 const mediaElement=()=>document.querySelector('video.html5-main-video')||document.querySelector('video')||document.querySelector('audio');
-function controlButton(action){const bar=document.querySelector(BAR);return bar?find(CONTROL[action]||[],bar):null}
+const clickSelector='button,tp-yt-paper-icon-button,yt-icon-button,yt-button-shape,[role="button"],a[role="button"]';
+function deepRoots(root){
+ const roots=[root];
+ for(let i=0;i<roots.length&&i<80;i++){
+   for(const el of roots[i].querySelectorAll('*'))if(el.shadowRoot)roots.push(el.shadowRoot);
+ }
+ return roots;
+}
+function attrs(el){
+ return el?['aria-label','title','data-tooltip-text','tooltip','icon','data-icon','name'].map(k=>el.getAttribute(k)||'').filter(Boolean):[];
+}
+function eligible(el){
+ if(!el||!visible(el)||el.closest('[hidden],[aria-hidden="true"],[disabled],[aria-disabled="true"]'))return false;
+ let host=el.getRootNode()?.host;
+ while(host){if(!visible(host)||host.closest('[hidden],[aria-hidden="true"],[disabled],[aria-disabled="true"]'))return false;host=host.getRootNode()?.host}
+ return true;
+}
+function target(el){
+ if(!el)return null;
+ const own=el.matches(clickSelector)?el:el.closest(clickSelector);
+ if(eligible(own))return own;
+ const inner=el.querySelector(clickSelector)||el.shadowRoot?.querySelector(clickSelector);
+ if(eligible(inner))return inner;
+ return eligible(el)&&el.matches('yt-icon-button,tp-yt-paper-icon-button')?el:null;
+}
+function controlButton(action){
+ // Limit matching to actual player controls; never select playlist-header shuffle
+ // or unrelated navigation buttons.
+ const scopes=[...document.querySelectorAll('ytmusic-player-bar,#player-bar,ytmusic-player-page #player-controls,ytmusic-player-page #player-bar,ytmusic-player-page ytmusic-player-controls,ytmusic-player-page .player-controls')];
+ for(const scope of scopes){
+   const roots=deepRoots(scope);
+   for(const selector of CONTROL[action]||[]){
+     for(const root of roots)for(const el of root.querySelectorAll(selector)){
+       const b=target(el);if(b)return b;
+     }
+   }
+   if(!labels[action])continue;
+   for(const root of roots)for(const el of root.querySelectorAll(clickSelector)){
+     if(!eligible(el))continue;
+     const own=attrs(el);
+     const nested=[...el.querySelectorAll('yt-icon,iron-icon,svg,[icon],[data-icon]')].flatMap(attrs);
+     if(own.some(v=>labels[action].test(v.trim()))||nested.some(v=>iconNames[action]?.test(v))){
+       const b=target(el);if(b)return b;
+     }
+   }
+ }
+ return null;
+}
+function elementsForState(el){
+ if(!el)return [];
+ const list=[el];
+ for(let parent=el.parentElement,i=0;parent&&i<2;i++,parent=parent.parentElement){
+   if(parent.matches('yt-icon-button,tp-yt-paper-icon-button,yt-button-shape,.repeat,.shuffle,#repeat,#shuffle'))list.push(parent);
+ }
+ const host=el.getRootNode()?.host;if(host)list.push(host);
+ list.push(...el.querySelectorAll('yt-icon,iron-icon,button,[aria-pressed],[icon]'));
+ if(el.shadowRoot)list.push(...el.shadowRoot.querySelectorAll('yt-icon,iron-icon,button,[aria-pressed],[icon]'));
+ return list;
+}
+function shuffleMode(el){
+ if(!el)return null;
+ for(const node of elementsForState(el)){
+   for(const k of ['aria-pressed','aria-checked']){
+     const v=node.getAttribute(k);if(v==='true'||v==='false')return v==='true';
+   }
+   const label=attrs(node).join(' ').toLowerCase();
+   if(/(?:shuffle|셔플|무작위).*(?:off|사용 안 함|사용안함|해제|끄기|사용 중지)/.test(label)){
+     if(/turn off|끄기|해제하기|사용 중지하기/.test(label))return true;
+     return false;
+   }
+   if(/(?:shuffle|셔플|무작위).*(?:\bon\b|사용 중|활성화됨)/.test(label))return true;
+ }
+ const bar=document.querySelector(BAR);
+ // Current player-bar convention: boolean shuffle-on is present when enabled.
+ if(bar&&el.closest(BAR))return bar.hasAttribute('shuffle-on');
+ return null;
+}
+function repeatMode(el){
+ if(!el)return null;
+ for(const node of elementsForState(el)){
+   const l=attrs(node).join(' ').toLowerCase().replace(/[_:-]+/g,' ');
+   if(/repeat\s*(?:one|1|song)|(?:한\s*곡|한\s*노래|현재\s*곡).*반복|반복.*(?:한\s*곡|현재\s*곡)/.test(l))return 'one';
+   if(/repeat\s*(?:off|none)|no repeat|반복.*(?:사용\s*안\s*함|해제|끄기|안\s*함|사용\s*중지)/.test(l))return 'off';
+   if(/repeat\s*(?:all|playlist)|(?:전체|재생\s*목록|모든\s*곡).*반복|반복.*(?:전체|재생\s*목록)/.test(l))return 'all';
+ }
+ return null;
+}
 function state(){
  const bar=document.querySelector(BAR),v=mediaElement();
  const md=navigator.mediaSession?.metadata;
  const cap={};
  for(const k of ['play','pause','next','previous'])cap[k]=!!controlButton(k);
  if(v&&(v.currentSrc||v.readyState>0)){cap.play=true;cap.pause=true;}
- const sh=bar?.querySelector('.shuffle'),rep=bar?.querySelector('.repeat');
- const pressed=sh?.getAttribute('aria-pressed');
- cap.shuffle_on=cap.shuffle_off=visible(sh)&&['true','false'].includes(pressed);
- cap.repeat_all=cap.repeat_off=visible(rep)&&repeatMode(rep)!==null;
+ const sh=controlButton('shuffle'),rep=controlButton('repeat');
+ const shuffle=shuffleMode(sh),repeat=repeatMode(rep);
+ cap.shuffle_toggle=!!sh;cap.repeat_toggle=!!rep;
+ cap.shuffle_on=cap.shuffle_off=!!sh&&shuffle!==null;
+ cap.repeat_all=cap.repeat_one=cap.repeat_off=!!rep&&repeat!==null;
  const title=md?.title||text(bar?.querySelector('.title'));
- return {title,artist:md?.artist||text(bar?.querySelector('.byline')),album:md?.album||'',state:document.querySelector('.ad-showing')?'AD':!v||(!title&&!v.currentSrc)?'UNKNOWN':v.paused?'PAUSED':v.readyState<3?'BUFFERING':'PLAYING',position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,capabilities:cap};
-}
-function repeatMode(el){
- const l=(el.getAttribute('aria-label')||el.getAttribute('title')||'').toLowerCase();
- if(/repeat one|repeat song|한 곡 반복|한곡 반복|한 곡만 반복/.test(l))return 'one';
- if(/repeat all|repeat playlist|전체 반복|재생목록 반복/.test(l))return 'all';
- if(/repeat off|반복 사용 안 함|반복 해제|반복 안 함/.test(l))return 'off';
- return null;
+ return {title,artist:md?.artist||text(bar?.querySelector('.byline')),album:md?.album||'',
+ state:document.querySelector('.ad-showing')?'AD':!v||(!title&&!v.currentSrc)?'UNKNOWN':v.paused?'PAUSED':v.readyState<3?'BUFFERING':'PLAYING',
+ position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,capabilities:cap,shuffle,repeat};
 }
 function check(expires){if(!Number.isFinite(expires)||Date.now()/1000>=expires)throw Error('명령 만료: 실제 재생 상태를 확인하세요')}
 async function waitFor(fn,expires,ms=6500){const until=Date.now()+ms;do{check(expires);const result=fn();if(result)return result;await sleep(200)}while(Date.now()<until);throw Error('공식 페이지 요소를 찾지 못했습니다')}
@@ -105,16 +196,34 @@ async function transport(action,expires){
    }catch(e){check(expires);return '곡 이동 요청 전송 · 전환 여부 확인 필요'}
  }
  else if(action.startsWith('shuffle')){
-   const el=find([BAR+' .shuffle']);const pressed=el?.getAttribute('aria-pressed');
-   if(!el||!['true','false'].includes(pressed))throw Error('셔플 상태 확인 불가');
-   if(pressed!==(action==='shuffle_on'?'true':'false')){check(expires);el.click()}
- }else if(action.startsWith('repeat')){
-   const target=action==='repeat_all'?'all':'off';
-   for(let i=0;i<3;i++){
-     const el=find([BAR+' .repeat']);if(!el||repeatMode(el)===null)throw Error('반복 상태 확인 불가');
-     if(repeatMode(el)===target)return;check(expires);el.click();await sleep(250)
+   const el=controlButton('shuffle'),before=shuffleMode(el);
+   if(!el)throw Error('셔플 버튼 없음');
+   if(action==='shuffle_toggle'){
+     check(expires);el.click();await sleep(300);
+     const after=shuffleMode(controlButton('shuffle'));
+     return after===null?'셔플 전환 요청 · 상태 확인 불가':after?'셔플 ON':'셔플 OFF';
    }
-   const el=find([BAR+' .repeat']);if(!el||repeatMode(el)!==target)throw Error('반복 설정 확인 실패');
+   if(before===null)throw Error('셔플 상태 확인 불가: 셔플 전환 버튼 사용');
+   const desired=action==='shuffle_on';
+   if(before!==desired){check(expires);el.click();await waitFor(()=>shuffleMode(controlButton('shuffle'))===desired,expires,2500);}
+   return desired?'셔플 ON 확인':'셔플 OFF 확인';
+ }else if(action.startsWith('repeat')){
+   const target=action==='repeat_all'?'all':action==='repeat_one'?'one':'off';
+   if(action==='repeat_toggle'){
+     const el=controlButton('repeat');if(!el)throw Error('반복 버튼 없음');
+     check(expires);el.click();await sleep(300);
+     const mode=repeatMode(controlButton('repeat'));
+     return mode===null?'반복 전환 요청 · 상태 확인 불가':'반복 '+mode;
+   }
+   for(let i=0;i<3;i++){
+     const el=controlButton('repeat'),old=repeatMode(el);
+     if(!el||old===null)throw Error('반복 상태 확인 불가: 반복 전환 버튼 사용');
+     if(old===target)return '반복 '+target+' 확인';
+     check(expires);el.click();
+     await waitFor(()=>{const m=repeatMode(controlButton('repeat'));return m!==null&&m!==old},expires,2500);
+   }
+   if(repeatMode(controlButton('repeat'))!==target)throw Error('반복 설정 확인 실패');
+   return '반복 '+target+' 확인';
  }
 }
 async function execute(msg){

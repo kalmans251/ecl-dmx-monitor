@@ -37,6 +37,11 @@ class Test(unittest.TestCase):
             self.assertEqual(YouTubeMusic(root).token,bridge.token)
             bridge.close()
         self.assertEqual(clean_state({'position':float('nan')})['position'],0)
+        s=clean_state({'shuffle':True,'repeat':'one','capabilities':{'shuffle_toggle':True,'repeat_one':True}})
+        self.assertIs(s['shuffle'],True); self.assertEqual(s['repeat'],'one')
+        self.assertTrue(s['capabilities']['shuffle_toggle']); self.assertTrue(s['capabilities']['repeat_one'])
+        self.assertIsNone(clean_state({'shuffle':'true','repeat':'unknown'})['shuffle'])
+        self.assertIsNone(clean_state({'repeat':'unknown'})['repeat'])
     def test_catalog(self):
         rows=[{'href':'/watch?v=abcdefghijk','title':'곡','cover':'https://i.ytimg.com/a.jpg'},{'href':'/watch?v=abcdefghijk','title':'중복'},{'href':'/playlist?list=PLtest','title':'목록'},{'href':'https://example.com','title':'잘못된 주소'}]
         songs=normalize_rows(rows)
