@@ -56,8 +56,12 @@ def best_match(db,points,excluded=None):
     by_hash=defaultdict(set)
     for h,t in points:by_hash[h].add(t)
     votes=defaultdict(set)
-    for h,times in by_hash.items():
-        if len(times)>16:continue
+    # Bound per-search CPU/SQL cost. Deterministically distribute the
+    # query across diverse hashes, preferring less repetitive landmarks.
+    eligible=sorted((h,times) for h,times in by_hash.items() if len(times)<=16)
+    if len(eligible)>640:
+        eligible=[eligible[i*len(eligible)//640] for i in range(640)]
+    for h,times in eligible:
         rows=db.execute("SELECT profile,tick FROM fingerprints WHERE hash=? LIMIT 81",(h,)).fetchall()
         if len(rows)>80:continue  # ubiquitous/repetitive landmarks have little value
         for pid,old in rows:
@@ -123,6 +127,7 @@ class MusicMemory:
         self.hint=None
         self.applied=0
         self.db=None
+        self.capture_id=uuid.uuid4().hex
 
     def state(self):
         with self.lock:
@@ -182,8 +187,9 @@ class MusicMemory:
         self.buffer=np.zeros(0,dtype=np.float32);self.buffer_start=start
         self.history={};self.points=deque();self.pending_beats=deque()
         self.last_search=0.;self.profile=None;self.offset=0;self.new=False
-        self.run_id=uuid.uuid4().hex;self.started=start/max(1,rate)
+        self.run_id=f'{self.capture_id}:{generation}';self.started=start/max(1,rate)
         self.last_match=0.;self.last_saved_tick=-1;self.suspect=False
+        self.last_audio_at=0.
         with self.lock:
             self.hint=None
             self.snapshot_data.update(profile=None,observations=0,matches=0,mode="LIVE AI",status="listening" if self.enabled else "disabled")
@@ -208,9 +214,13 @@ class MusicMemory:
         # Only learn fingerprints for a newly enrolled continuous profile.
         # A matched profile is not extended across unknown/song-transition audio.
         if self.new:
-            points=[(h,self.profile,t+self.offset) for h,t in self.points if t>self.last_saved_tick and 0<=t+self.offset<=MAX_SECONDS/TICK]
+            # Store only fully matured anchors: pairs up to 10 ticks into the
+            # future must have arrived. Downsample anchors on disk, not queries.
+            ready=round(self.expected/max(1,self.rate)/TICK)-13
+            points=[(h,self.profile,t+self.offset) for h,t in self.points
+                    if self.last_saved_tick<t<=ready and t%2==0 and 0<=t+self.offset<=MAX_SECONDS/TICK]
             db.executemany("INSERT OR IGNORE INTO fingerprints VALUES(?,?,?)",points)
-            if self.points:self.last_saved_tick=max(t for _,t in self.points)
+            self.last_saved_tick=max(self.last_saved_tick,ready)
         while self.pending_beats:
             source,confidence,downbeat=self.pending_beats.popleft()
             pos=round((source+self.offset*TICK)*50)/50
@@ -251,8 +261,8 @@ class MusicMemory:
         if matched:
             pid,offset,matches,_=matched
             if self.profile!=pid or abs(self.offset-offset)>2:
-                # Distinct match or seek: new independent observation session.
-                self.run_id=uuid.uuid4().hex
+                # Re-align within the same capture generation without counting
+                # the same playback twice as independent evidence.
                 self.pending_beats.clear()
                 self.profile=pid
                 self.offset=offset
@@ -268,8 +278,10 @@ class MusicMemory:
 
     def feed(self,generation,start,rate,x):
         if self.generation!=generation or self.rate!=rate or start!=self.expected:
+            if getattr(self,"profile",None) is not None and (self.new or not self.suspect):self.store()
             self.reset(generation,rate,start)
         self.expected=start+len(x)
+        self.last_audio_at=time.monotonic()
         self.buffer=np.concatenate((self.buffer,x))
         hop=max(1,round(rate*TICK));n=max(hop,round(rate*.096))
         while len(self.buffer)>=n:
@@ -297,7 +309,12 @@ class MusicMemory:
             active_epoch=-1
             while not self.stop.is_set() or not self.inbox.empty():
                 try:epoch,item=self.inbox.get(timeout=.15)
-                except queue.Empty:continue
+                except queue.Empty:
+                    if getattr(self,"last_audio_at",0.) and time.monotonic()-self.last_audio_at>2:
+                        with self.lock:
+                            self.hint=None
+                            if self.enabled:self.snapshot_data.update(profile=None,status="listening",mode="LIVE AI",observations=0,matches=0)
+                    continue
                 if epoch!=self.epoch or not self.enabled:continue
                 if epoch!=active_epoch:self.reset();active_epoch=epoch
                 if item[0]=="audio":

@@ -26,11 +26,17 @@ class MemoryTests(unittest.TestCase):
         self.assertIsNotNone(blend_period(h,1,.52))
         self.assertIsNone(blend_period(h,1,.8))
         self.assertFalse(memory_intervals([x for x in rows if x[0]=="a"]))
+    def test_generation_is_single_observation(self):
+        m=MusicMemory()
+        m.reset(5,48000,0);a=m.run_id
+        m.reset(5,48000,48000);self.assertEqual(a,m.run_id)
+        m.reset(6,48000,0);self.assertNotEqual(a,m.run_id)
     def test_local_schema(self):
         with tempfile.TemporaryDirectory() as d:
             m=MusicMemory({"music_learning_db":str(Path(d)/"memory.sqlite3")})
             m.open();m.reset(1,48000,0);m.enroll()
-            m.points.extend([("a",1),("b",2)]);m.pending_beats.append((1.,.9,False));m.store()
+            m.expected=48000*2
+            m.points.extend([("a",2),("b",4)]);m.pending_beats.append((1.,.9,False));m.store()
             self.assertEqual(m.totals(),(1,1))
             self.assertEqual(m.db.execute("SELECT COUNT(*) FROM fingerprints").fetchone()[0],2)
             m.db.close()
