@@ -70,8 +70,8 @@ function renderQueueNavigation(){
  $('queuePageInfo').textContent=Number.isFinite(queueScroll.percent)?'목록 위치 '+queueScroll.percent+'%':'멜론에 표시된 목록';
 }
 function applyQueue(r){
- queueItems=Array.isArray(r.items)?r.items:[];queueScroll=r.scroll||{};$('queueCount').textContent=queueItems.length+'곡 인식';queueError=r.error||'';
- $('queueStatus').textContent=r.error||('현재 노출된 목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(!queueScroll.previous&&!queueScroll.next?' · 더 많은 곡은 멜론 목록 스크롤 후 갱신':'')+(r.timeline_error?' · 시간 미확인':''));
+ queueItems=Array.isArray(r.items)?r.items:[];queueScroll=r.scroll||{};$('queueCount').textContent=queueItems.length+'곡'+(r.stale?' · 이전 목록':' 인식');queueError=r.error||'';
+ $('queueStatus').textContent=r.error?(r.stale?'이전 정상 목록 표시 · ':'')+r.error:('현재 노출된 목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(!queueScroll.previous&&!queueScroll.next?' · 더 많은 곡은 멜론 목록 스크롤 후 갱신':'')+(r.timeline_error?' · 시간 미확인':''));
  renderQueueNavigation();renderQueue(state?.media);
 }
 async function queueCommand(action,value){
@@ -89,7 +89,7 @@ async function queuePoll(){
  catch(e){$('queueStatus').textContent=e.message}
  finally{queuePending=false}
 }
-$('queueRefresh').onclick=async()=>{try{await api('/api/queue-refresh',{});$('queueStatus').textContent='멜론 목록 갱신 요청 · 조회 중';}catch(e){$('queueStatus').textContent=e.message}};
+$('queueRefresh').onclick=async()=>{try{await api('/api/queue-refresh',{});$('queueStatus').textContent='멜론 목록 및 앨범 갱신 요청 · 조회 중';}catch(e){$('queueStatus').textContent=e.message}};
 $('playToggle').onclick=()=>mediaCommand(state?.media?.state==='PLAYING'?'pause':'play');
 $('eqJump').onclick=()=>$('analysisPanel').scrollIntoView({behavior:'smooth',block:'start'});
 $('settingsJump').onclick=()=>setToken();

@@ -93,7 +93,7 @@ class PersistentWorker:
                 q.put(None)
         threading.Thread(target=reader,daemon=True).start()
 
-    def request(self,action=None):
+    def request(self,action=None,timeout=15):
         with self.lock:
             if self.proc is None or self.proc.poll() is not None: self._start()
             self.serial+=1
@@ -101,7 +101,7 @@ class PersistentWorker:
             try:
                 self.proc.stdin.write(json.dumps({"id":ident,"action":action})+"\n")
                 self.proc.stdin.flush()
-                line=self.responses.get(timeout=15)
+                line=self.responses.get(timeout=timeout)
                 if line is None: raise RuntimeError("Melon worker exited")
                 response=json.loads(line)
                 if response.get("id")!=ident: raise RuntimeError("Melon worker response mismatch")
@@ -109,7 +109,7 @@ class PersistentWorker:
                 return response["result"]
             except queue.Empty as e:
                 self._stop()
-                raise RuntimeError("UI Automation 15초 시간 초과 · 실제 재생 확인 필요") from e
+                raise RuntimeError(f"UI Automation {timeout:g}초 시간 초과") from e
             except (OSError,ValueError,KeyError):
                 self._stop()
                 raise RuntimeError("Melon worker communication failed; no command retry")

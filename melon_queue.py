@@ -325,9 +325,14 @@ class MetadataCache:
         # Restrict scroll to the verified playlist panel or a similarly bounded
         # scroll container. Never scroll the whole Melon document/chart.
         candidates=[panel]
-        for x in children:
-            if x["type"] in ("Pane","Group","Custom","List","DataGrid"):
-                candidates.append(x)
+        # Do not query ScrollPattern for every song's nested group. Only inspect
+        # the playlist itself, its ancestors and large top-level child containers.
+        try:
+            for n in panel["node"].children():
+                x=info(n,self.pids)
+                if x and x["type"] in ("Pane","Group","Custom","List","DataGrid"):
+                    candidates.append(x)
+        except Exception: pass
         try:
             n=panel["node"]
             for _ in range(3):
@@ -384,7 +389,7 @@ class MetadataCache:
         node.iface_invoke.Invoke()
         return {"accepted":True,"message":"선택 곡 재생 요청 완료 · 실제 재생곡 확인"}
 
-    def read_queue(self,capture_art=True):
+    def read_queue(self,capture_art=False):
         self.queue_panel=None
         self.play_targets={}
         self.scroll_node=None
@@ -581,8 +586,9 @@ class AlbumCapture:
                     image=self.image.crop((r.left-l,r.top-t,r.right-l,r.bottom-t))
                     if max(ImageStat.Stat(image).stddev)<3: image=None
             if image is None:
-                image,source=self.visible_crop(element,(r.left,r.top,r.right,r.bottom))
-                if image is None: return None,source
+                # Screen hit-testing in a GPU-rendered app can stall the provider.
+                # Recovery build deliberately does not use the screen-crop fallback.
+                return None,self.error or "window_crop_blank"
             image.thumbnail((72,72))
             out=io.BytesIO();image.save(out,"JPEG",quality=78)
             return base64.b64encode(out.getvalue()).decode("ascii"),source
@@ -601,14 +607,14 @@ _cache=MetadataCache()
 _worker=PersistentWorker(Path(__file__))
 atexit.register(_worker.close)
 
-def query_queue():
+def query_queue(capture_art=False,timeout=15):
     if sys.platform!="win32": return {"items":[],"error":"Windows 멜론 전용"}
-    try: return _worker.request("queue")
+    try: return _worker.request("queue_art" if capture_art else "queue",timeout=timeout)
     except Exception as e: return {"items":[],"error":str(e)[:300]}
 
 def query_clock():
     if sys.platform!="win32": return {}
-    try: return _worker.request("clock")
+    try: return _worker.request("clock",timeout=4)
     except Exception: return {}
 
 def metadata_command(action,value):
@@ -624,7 +630,8 @@ def serve():
         ident=None
         try:
             req=json.loads(line);ident=req["id"]
-            if req["action"]=="queue": data=_cache.read_queue()
+            if req["action"]=="queue": data=_cache.read_queue(capture_art=False)
+            elif req["action"]=="queue_art": data=_cache.read_queue(capture_art=True)
             elif req["action"]=="clock": data=_cache.read_clock()
             elif isinstance(req["action"],dict):
                 command=req["action"].get("command");value=req["action"].get("value")
@@ -643,8 +650,8 @@ if __name__=="__main__":
         setup_dpi()
         serve()
     else:
-        print("ECL Melon queue / timeline diagnostic v6",flush=True)
-        result=query_queue();result["timeline"]=query_clock()
+        print("ECL Melon queue / timeline diagnostic v7",flush=True)
+        result=query_queue(capture_art="--art" in sys.argv);result["timeline"]=query_clock()
         # Keep diagnostics compact: no base64 artwork.
         for row in result.get("items",[]): row["has_cover"]=bool(row.pop("cover",None))
         print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
