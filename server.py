@@ -109,7 +109,7 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.audio=Spectrum(); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-profile')
+        self.cfg=cfg; self.audio=Spectrum(); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-chrome-profile')
     def poll_media(self):
         while not self.stop.is_set():
             try: state=self.music.state()

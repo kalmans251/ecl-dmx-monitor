@@ -242,7 +242,7 @@ class YouTubeMusic:
                         if context is not None:
                             try: context.close()
                             except Exception: pass
-                        context=pw.chromium.launch_persistent_context(self.profile,channel="msedge",headless=False,viewport=None,timeout=15000)
+                        context=pw.chromium.launch_persistent_context(self.profile,channel="chrome",headless=False,viewport=None,timeout=15000)
                         browse=context.pages[0] if context.pages else context.new_page()
                         player=None; catalog=""; songs=[]; playlist=""
                     if browse is None or browse.is_closed():
@@ -294,7 +294,7 @@ class YouTubeMusic:
                         result.update(status="requested",message="재생목록 재생 요청 · 실제 재생 상태 확인")
                     self.publish(player); future.set_result(result)
                 except RuntimeError as e: future.set_exception(e)
-                except Exception: future.set_exception(RuntimeError("YouTube Music 연결/제어 실패: Edge, 로그인, 공식 페이지의 버튼을 확인하세요"))
+                except Exception: future.set_exception(RuntimeError("YouTube Music 연결/제어 실패: Chrome, 로그인, 공식 페이지의 버튼을 확인하세요"))
         finally:
             if context is not None:
                 try: context.close()
