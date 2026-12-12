@@ -21,5 +21,6 @@
   "beat_ai_predict": true,
   "beat_ai_lead_ms": 40,
   "beat_ai_auto_sync": true,
-  "beat_ai_device_delay_ms": 20
+  "beat_ai_device_delay_ms": 20,
+  "melon_session_id": ""
 }

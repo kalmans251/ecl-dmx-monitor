@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
+from melon_media import query as melon_query, ACTIONS as MELON_ACTIONS
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -131,14 +132,24 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={}
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'provider':'Melon','connected':False,'capabilities':{},'error':'멜론 세션 확인 중'}; self.media_command_lock=threading.Lock()
     def poll_media(self):
         while not self.stop.is_set():
-            state={}
-            try: state['volume']=volume()
-            except Exception: pass
-            with self.media_lock: self.media_state=state
-            self.stop.wait(1)
+            if self.media_command_lock.acquire(blocking=False):
+                try:
+                    try: state=asyncio.run(melon_query(self.cfg.get('melon_session_id','')))
+                    except Exception as e: state={'provider':'Melon','connected':False,'capabilities':{},'error':str(e)[:200]}
+                    try: state['volume']=volume()
+                    except Exception: pass
+                    with self.media_lock: self.media_state=state
+                finally: self.media_command_lock.release()
+            self.stop.wait(.7)
+    def media_command(self,action,value=None):
+        if not self.media_command_lock.acquire(timeout=2):
+            raise RuntimeError('멜론 상태 조회 또는 이전 명령 처리 중입니다. 다시 시도하세요.')
+        try:
+            return asyncio.run(melon_query(self.cfg.get('melon_session_id',''),action,value))
+        finally: self.media_command_lock.release()
     def state(self):
         with self.media_lock: m=self.media_state.copy()
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
@@ -180,6 +191,11 @@ def handler(app):
                 if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError('JSON 요청 필요')
                 p=json.loads(self.rfile.read(n)); path=urlsplit(self.path).path
                 if path=='/api/control': app.engine.apply(p)
+                elif path=='/api/media':
+                    if not isinstance(p,dict) or p.get('action') not in MELON_ACTIONS: raise ValueError('미디어 명령 오류')
+                    action=p['action']
+                    if set(p)!=({'action','value'} if action=='seek' else {'action'}): raise ValueError('미디어 요청 형식 오류')
+                    return self.reply(200,app.media_command(action,p.get('value')))
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
                     volume(p['value'])
@@ -190,7 +206,7 @@ def handler(app):
     return Handler
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); parser.add_argument('--camera-setup',action='store_true'); parser.add_argument('--split',action='store_true',help='Open normal Chrome monitoring and music windows side by side'); parser.add_argument('--chrome-profile',default=None,help='Optional existing Chrome profile directory name'); args=parser.parse_args()
+    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); parser.add_argument('--camera-setup',action='store_true'); args=parser.parse_args()
     cfg=json.loads((ROOT/'config.example.json').read_text()); path=Path(args.config)
     if path.exists(): cfg.update(json.loads(path.read_text(encoding='utf-8')))
     configure_camera(cfg, path, force=args.camera_setup, simulate=args.simulate)
@@ -201,14 +217,6 @@ def main():
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
-    if args.split:
-        import subprocess, sys
-        if sys.platform=='win32':
-            launch=[sys.executable,str(ROOT/'split_windows.py'),'--port',str(cfg['port'])]
-            if args.chrome_profile: launch+=['--profile',args.chrome_profile]
-            try: subprocess.Popen(launch,cwd=str(ROOT))
-            except OSError as e: print(f'Chrome split launcher failed: {e}',flush=True)
-        else: print('Split window launcher is supported on Windows only.',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close(); app.close()

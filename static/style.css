@@ -17,3 +17,7 @@ button.media-active{border-color:var(--neon-green);color:var(--neon-green);backg
 /* Narrow desktop split layout: camera and analysis on left, DMX on right. */
 @media(min-width:761px){main{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:start}.camera{grid-column:1;grid-row:1}.lighting{grid-column:2;grid-row:1/span 2;align-self:stretch}.music{grid-column:1;grid-row:2}.video{flex:none;min-height:160px;aspect-ratio:16/9;max-height:360px}.card{padding:12px;gap:9px}.spectrum{height:100px}.blackout{margin-top:8px}}
 @media(max-width:760px){main{grid-template-columns:1fr}.camera,.lighting,.music{grid-column:auto;grid-row:auto}.video{min-height:160px;aspect-ratio:16/9}.spectrum{height:100px}}
+
+/* Restore the integrated three-column desktop view. */
+.melon-brand{color:#00e676;letter-spacing:1px}.melon-panel details{font-size:12px;color:var(--text-sub)}#melonMessage{margin:0;line-height:1.5}#melonStatus{color:var(--neon-green);font-size:11px}.melon-panel .track{min-height:60px}.melon-panel .musicIcon{padding:8px 12px}.melon-panel summary{cursor:pointer}
+@media(min-width:1101px){main{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);align-items:stretch}.camera,.lighting,.music{grid-column:auto;grid-row:auto}.camera .video{flex:none;max-height:none;aspect-ratio:16/9}}

@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('eclToken')||'', modes={},tab='show',state=null,cameraUrl='',busy=0;
 function headers(){return {'X-Access-Token':token,'Content-Type':'application/json'}}
-async function api(path,body){const limit=6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
+async function api(path,body){const limit=path==='/api/media'?12000:6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
 function msg(s){$('message').textContent=s}
 function setToken(){const v=prompt('설정 파일의 access_token (로컬 기본값은 빈 값)',token);if(v!==null){token=v;sessionStorage.setItem('eclToken',v);loadModes()}}
 $('token').onclick=setToken;
@@ -19,12 +19,42 @@ const fields=[['brightness','%'],['speed','×'],['gain','×'],['volume','%']];
 for(const [id,suffix] of fields){const el=$(id);el.oninput=()=>$(id+'Value').textContent=el.value+suffix;el.onchange=async()=>{if(id==='volume'){busy++;try{await api('/api/volume',{value:+el.value});msg('PC 출력 볼륨 설정')}catch(e){msg(e.message)}finally{busy--}}else control({[id]:+el.value})}}
 $('full').onclick=()=>{const el=document.querySelector('.video');if(document.fullscreenElement)document.exitFullscreen();else el.requestFullscreen?.()};
 function time(s){return Number.isFinite(s)?Math.floor(s/60).toString().padStart(2,'0')+':'+Math.floor(s%60).toString().padStart(2,'0'):'--:--'}
+let mediaBusy=false,mediaFeedback=false;
+async function mediaCommand(action,value){
+ if(mediaBusy)return;mediaBusy=true;mediaFeedback=true;
+ $('melonMessage').textContent='멜론 명령 처리 중…';renderMedia(state?.media);
+ try{const r=await api('/api/media',value===undefined?{action}:{action,value});$('melonMessage').textContent=r.message||'명령 수락'}
+ catch(e){$('melonMessage').textContent=e.message}
+ finally{mediaBusy=false;renderMedia(state?.media)}
+}
+for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>mediaCommand(b.dataset.media);
+$('melonSeek').onchange=()=>mediaCommand('seek',Number($('melonSeek').value));
+function renderMedia(m){
+ if(!m)return;
+ $('melonStatus').textContent=m.connected?'멜론 세션 연결':'미연결';
+ $('track').textContent=m.title||'재생곡 정보 없음';$('artist').textContent=m.artist||'';
+ $('melonState').textContent=m.connected?({PLAYING:'PLAYING · 재생 중',PAUSED:'PAUSED · 일시정지',STOPPED:'STOPPED · 정지'}[m.state]||m.state||'상태 확인 중'):'세션 대기';
+ $('position').textContent=time(m.position);$('duration').textContent=m.duration?time(m.duration):'--:--';
+ $('progress').max=m.duration||1;$('progress').value=m.position||0;
+ const seek=$('melonSeek');seek.disabled=mediaBusy||!m.connected||!m.capabilities?.seek||!m.duration;
+ if(document.activeElement!==seek){seek.max=m.duration||1;seek.value=m.position||0}
+ $('shuffleStatus').textContent='셔플 '+(m.shuffle===true?'ON':m.shuffle===false?'OFF':'—');
+ $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
+ $('melonSessions').textContent=(m.sessions||[]).join(' / ')||'인식된 세션 없음';
+ $('melonCaps').textContent='지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
+ if(!mediaBusy&&(!m.connected||!mediaFeedback))$('melonMessage').textContent=m.error||m.metadata_warning||'멜론 연결됨 · 제어 버튼으로 실제 동작을 확인하세요.';
+ for(const b of document.querySelectorAll('[data-media]')){
+  b.disabled=mediaBusy||!m.connected||m.capabilities?.[b.dataset.media]!==true;
+  b.title=b.disabled?'현재 멜론 세션에서 미지원 또는 처리 중':'멜론 공식 Windows 미디어 명령';
+  const a=b.dataset.media;b.classList.toggle('media-active',a==='shuffle_on'&&m.shuffle===true||a==='shuffle_off'&&m.shuffle===false||a==='repeat_all'&&m.repeat==='all'||a==='repeat_one'&&m.repeat==='one'||a==='repeat_off'&&m.repeat==='off');
+ }
+}
 const leadLabel=v=>(v>0?'+':'')+v+' ms';
 $('beatLead').oninput=()=>$('beatLeadValue').textContent=leadLabel(Number($('beatLead').value));
 $('beatLead').onchange=()=>control({beat_lead_ms:Number($('beatLead').value)});
 $('beatPredict').onchange=()=>control({beat_predict:$('beatPredict').checked});
 $('beatAutoSync').onchange=()=>control({beat_auto_sync:$('beatAutoSync').checked});
 function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAutoSync'))$('beatAutoSync').checked=a.auto_sync!==false;$('beatLead').disabled=a.auto_sync!==false;$('effectiveLead').textContent=a.effective_lead_ms==null?'--':leadLabel(a.effective_lead_ms);$('phaseError').textContent=a.phase_error_ms==null?'--':leadLabel(a.phase_error_ms);if(!busy&&document.activeElement!==$('beatLead')){$('beatLead').value=a.lead_ms??40;$('beatLeadValue').textContent=leadLabel(a.lead_ms??40)}if(!busy&&document.activeElement!==$('beatPredict'))$('beatPredict').checked=a.predict_enabled!==false;$('predictionStatus').textContent=!a.predict_enabled?'검출 후 점등':a.prediction_locked?'예측 동기화':'BPM 안정화 대기';$('aiBpm').textContent=a.bpm??'--';$('aiBeat').textContent=a.beat_in_bar??'--';$('aiBars').textContent=a.fresh?a.bars:'--';const pulse=a.fresh&&a.visual_age_ms!=null&&a.visual_age_ms>=0&&a.visual_age_ms<220;$('aiPulse').textContent=pulse?(a.visual_predicted?'PREDICTED':a.downbeat?'DOWNBEAT':'BEAT'):'BEAT WAIT';$('aiPulse').classList.toggle('beat-active',pulse);$('aiStatus').textContent=a.status+' · '+a.device;$('aiInfer').textContent=a.infer_ms==null?'--':a.infer_ms+' ms';$('aiLag').textContent=a.lag_ms==null?'--':a.lag_ms+' ms';$('aiError').textContent=a.error||(!a.fresh?'AI 입력/박자 대기':'모델 추론 활성');}
-async function poll(){try{state=await api('/api/state');const s=state;renderBeat(s.beat_ai);for(let x=0;x<10;x++)for(let y=0;y<5;y++){const [r,g,b,w]=s.pixels[x][y],el=$(`p${x}_${y}`),rgb=`rgb(${Math.min(255,r+w)},${Math.min(255,g+w)},${Math.min(255,b+w)})`;el.style.background=rgb;el.style.boxShadow=r+g+b+w?`0 0 10px ${rgb}`:'none'}for(let i=0;i<10;i++)$('band'+i).style.height=(100*s.audio.bands[i])+'%';for(const [id,suffix] of fields){let value=id==='volume'?s.media.volume:s[id];if(value!==undefined&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}$('volume').disabled=s.media.volume===undefined;$('audioStatus').textContent=s.audio.error|| (s.audio.fresh?s.audio.device:'오디오 신호 대기');$('cameraIp').textContent=s.camera_ip;$('cameraStatus').textContent=s.camera.fresh?'영상 수신':'대기';$('cameraMessage').textContent=s.camera.fresh?'':s.camera.error;$('camera').hidden=!s.camera.fresh;$('artnet').textContent=s.artnet_ip+':6454';$('dmxStatus').textContent=!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':s.output_recent?'UDP 송신 중':'대기';$('activeMode').textContent=s.active_mode+' · '+(modes[s.active_mode]||'');for(const b of $('modes').children)b.classList.toggle('active',+b.dataset.mode===s.mode);if(!busy&&$('message').textContent==='연결 대기')msg('서버 연결 정상')}catch(e){msg('서버 연결: '+e.message)}finally{setTimeout(poll,150)}}
+async function poll(){try{state=await api('/api/state');const s=state;renderMedia(s.media);renderBeat(s.beat_ai);for(let x=0;x<10;x++)for(let y=0;y<5;y++){const [r,g,b,w]=s.pixels[x][y],el=$(`p${x}_${y}`),rgb=`rgb(${Math.min(255,r+w)},${Math.min(255,g+w)},${Math.min(255,b+w)})`;el.style.background=rgb;el.style.boxShadow=r+g+b+w?`0 0 10px ${rgb}`:'none'}for(let i=0;i<10;i++)$('band'+i).style.height=(100*s.audio.bands[i])+'%';for(const [id,suffix] of fields){let value=id==='volume'?s.media.volume:s[id];if(value!==undefined&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}$('volume').disabled=s.media.volume===undefined;$('audioStatus').textContent=s.audio.error|| (s.audio.fresh?s.audio.device:'오디오 신호 대기');$('cameraIp').textContent=s.camera_ip;$('cameraStatus').textContent=s.camera.fresh?'영상 수신':'대기';$('cameraMessage').textContent=s.camera.fresh?'':s.camera.error;$('camera').hidden=!s.camera.fresh;$('artnet').textContent=s.artnet_ip+':6454';$('dmxStatus').textContent=!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':s.output_recent?'UDP 송신 중':'대기';$('activeMode').textContent=s.active_mode+' · '+(modes[s.active_mode]||'');for(const b of $('modes').children)b.classList.toggle('active',+b.dataset.mode===s.mode);if(!busy&&$('message').textContent==='연결 대기')msg('서버 연결 정상')}catch(e){msg('서버 연결: '+e.message)}finally{setTimeout(poll,150)}}
 async function cameraPoll(){try{if(state?.camera.fresh){const r=await fetch('/api/camera',{headers:headers()});if(r.ok){const url=URL.createObjectURL(await r.blob());$('camera').src=url;if(cameraUrl)URL.revokeObjectURL(cameraUrl);cameraUrl=url}}}catch(e){}finally{setTimeout(cameraPoll,120)}}
 setInterval(()=>$('clock').textContent=new Date().toLocaleString('ko-KR'),1000);loadModes();poll();cameraPoll();

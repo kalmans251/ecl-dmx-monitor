@@ -23,19 +23,19 @@ Copy-Item config.example.json config.json
 
 OpenCV/FFmpeg가 RTSP를 받아 JPEG로 변환하고 브라우저가 최신 영상만 읽는다. 약 8~10 FPS, 최대 가로 1280px. 연결에 실패하면 카메라의 RTSP 포트와 실제 카메라 계정을 확인한다. 영상은 녹화하지 않는다.
 
-## 음악 (일반 Chrome 분할 창)
+## 음악 (멜론 Windows PC 플레이어 · 개발 검증)
 
-YouTube Music 전체 페이지를 일반 Chrome에서 표시한다. IFrame과 Chrome 확장 연동은 사용하지 않는다. 이전 관련 소스는 참고용으로만 보존된다. 기존 ECL YouTube Music Bridge 확장을 chrome://extensions 에서 비활성화 또는 제거한다.
+YouTube 확장, IFrame 및 Chrome 분할 창은 기본 실행 경로에서 제외했다. 기존 확장 프로그램은 chrome://extensions에서 비활성화/삭제한다. 멜론 공식 PC 플레이어를 설치하고 로그인한 후 TOP100 등 재생목록을 한 번 직접 재생한다.
 
 ```powershell
-python server.py --split
+python -m pip install -r requirements.txt
+python melon_media.py
+python server.py
 ```
 
-또는 Windows에서 start_split.bat를 실행한다. 일반 Chrome 모니터링 창을 왼쪽 60%, YouTube Music 창을 오른쪽 40%에 배치한다. 주 모니터의 작업표시줄 제외 작업 영역 기준이다. 이미 해당 제목의 Chrome 창이 하나 있으면 재사용하고, 여러 개거나 없으면 새 일반 창을 연다. 제목으로 확인 가능한 창만 이동한다. 로그인 프로필은 기본 Chrome 프로필을 사용하며 로그인이나 계정 선택은 직접 수행한다. 필요시 `python server.py --split --chrome-profile "Profile 1"`처럼 기존 프로필 디렉터리명을 지정한다(이미 열린 제목 일치 창은 재사용될 수 있으므로 다른 프로필 사용 시 해당 창을 먼저 닫는다). Chrome을 강제 종료하지 않고 브라우저 보안을 변경하지 않는다.
+진단 명령은 Windows GSMTC 미디어 세션을 조회만 한다. connected=true와 app, capabilities를 확인한다. 기본적으로 앱 ID에 melon이 포함된 세션 하나만 선택하며, 다른 앱이나 Chrome으로 자동 대체하지 않는다. 실제 멜론 ID가 다른 경우 진단의 sessions에서 해당 ID임을 직접 확인한 뒤 로컬 config.json에 melon_session_id를 정확히 입력할 수 있다. 예: "melon_session_id": "실제 확인된 앱 ID". 범용 브라우저 ID를 지정하면 해당 앱의 다른 음악을 제어할 수 있으므로 사용하지 않는다. 여러 개가 일치하면 제어하지 않는다. 멜론 세션이 노출되지 않으면 이 방식은 사용할 수 없으며 별도 지원 방법 검토가 필요하다.
 
-이미 서버가 실행 중이면 `python split_windows.py --port 8080`만 실행해 창을 배치할 수 있다. 비율 변경은 `--ratio 0.5` 등으로 지정한다. 일반 서버 전용 실행은 `python server.py` 그대로다. 모니터링 창이 식별되지 않거나 자동 배치가 실패하면 Windows Win+왼쪽/오른쪽 키로 직접 배치한다. 다중 모니터에서는 주 모니터에 배치한다. 실제 Windows/Chrome 배치 검증은 현장 필요.
-
-음악 검색, 로그인, 인기차트, 재생·셔플·반복은 오른쪽 공식 사이트에서 직접 조작한다. 모니터링에는 PC 출력 볼륨, FFT/AI 및 조명 설정을 유지한다. WASAPI는 기존 PC 전체 출력 분석이며 음악 사이트 전용 추출이나 저장은 하지 않는다. 음악의 공공장소 상업적 재생 및 분석/조명 동기화 권한은 별도 확인해야 한다.
+모니터링에서 곡 정보 및 지원 명령을 표시하고 재생, 일시정지, 정지, 이전/다음, 셔플, 반복, 재생 위치는 멜론이 허용하는 경우만 실행한다. API 명령 수락과 실제 재생 상태는 별도 표시한다. 타임아웃 시 자동 재시도하지 않는다. 최초 곡 선택, 로그인, TOP100 목록 조회는 PC 플레이어에서 직접 수행하며 멜론 공개 스트리밍 API를 사용하지 않는다. 기존 FFT/AI는 PC 전체 출력 분석으로 유지한다. 사람이 없을 때 자동 재생/정지하는 기능은 아직 추가하지 않았으며, 실제 멜론 제어 검증 후 연동한다. 상업용 공연 및 분석 이용권은 별도 확인한다.
 
 ## AI 박자 추적 (선택 설치)
 
