@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
-from melon_media import query as melon_query, ACTIONS as MELON_ACTIONS
+from melon_media import isolated_query as melon_query, ACTIONS as MELON_ACTIONS
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -137,18 +137,18 @@ class App:
         while not self.stop.is_set():
             if self.media_command_lock.acquire(blocking=False):
                 try:
-                    try: state=asyncio.run(melon_query(self.cfg.get('melon_session_id','')))
+                    try: state=melon_query(self.cfg.get('melon_session_id',''))
                     except Exception as e: state={'provider':'Melon','connected':False,'capabilities':{},'error':str(e)[:200]}
                     try: state['volume']=volume()
                     except Exception: pass
                     with self.media_lock: self.media_state=state
                 finally: self.media_command_lock.release()
-            self.stop.wait(.7)
+            self.stop.wait(1.5)
     def media_command(self,action,value=None):
         if not self.media_command_lock.acquire(timeout=2):
             raise RuntimeError('멜론 상태 조회 또는 이전 명령 처리 중입니다. 다시 시도하세요.')
         try:
-            return asyncio.run(melon_query(self.cfg.get('melon_session_id',''),action,value))
+            return melon_query(self.cfg.get('melon_session_id',''),action,value)
         finally: self.media_command_lock.release()
     def state(self):
         with self.media_lock: m=self.media_state.copy()

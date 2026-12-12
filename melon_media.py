@@ -3,6 +3,10 @@ import asyncio
 import argparse
 import json
 import sys
+import os
+import subprocess
+import csv
+from pathlib import Path
 
 CAPS={
     "play":"is_play_enabled","pause":"is_pause_enabled","stop":"is_stop_enabled",
@@ -88,15 +92,82 @@ async def query(configured="",action=None,value=None,manager_factory=manager):
     # API acceptance is distinct from the actual subsequent playback state.
     return {"accepted":True,"message":"멜론 명령 수락 · 실제 재생 상태는 모니터링에서 확인"}
 
-def main():
-    p=argparse.ArgumentParser(description="Read-only Melon GSMTC diagnostic")
-    p.add_argument("--session-id",default="")
-    args=p.parse_args()
+def isolated_query(configured="",action=None,value=None):
+    """Hard wall-clock deadline even if native WinRT blocks before an await."""
+    cmd=[sys.executable,"-u",str(Path(__file__).resolve()),"--worker","--session-id",configured]
+    if action:
+        cmd+=["--action",action]
+        if value is not None: cmd+=["--value",str(value)]
+    env={**os.environ,"PYTHONIOENCODING":"utf-8"}
     try:
-        result=asyncio.run(query(args.session_id))
-        print(json.dumps(result,ensure_ascii=False,indent=2))
+        r=subprocess.run(cmd,capture_output=True,encoding="utf-8",errors="replace",env=env,timeout=9,
+                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("Windows 미디어 조회/명령 9초 시간 초과. 실제 재생 상태 확인 후 다시 시도하세요.") from e
+    try: result=json.loads(r.stdout)
+    except (ValueError,TypeError) as e:
+        raise RuntimeError("미디어 진단 프로세스 오류: "+(r.stderr or r.stdout or "출력 없음")[-250:]) from e
+    if r.returncode or not isinstance(result,dict):
+        raise RuntimeError(str(result.get("error","미디어 진단 실패")) if isinstance(result,dict) else "미디어 진단 실패")
+    return result
+
+def desktop_check():
+    if sys.platform!="win32": return {"error":"Windows 전용"}
+    result={"processes":[],"windows":[]}
+    try:
+        r=subprocess.run(["tasklist","/FO","CSV","/NH"],capture_output=True,text=True,errors="replace",timeout=4,
+                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        if r.returncode: raise RuntimeError("tasklist 실패")
+        result["processes"]=[{"exe":row[0],"pid":row[1]} for row in csv.reader(r.stdout.splitlines()) if len(row)>1 and "melon" in row[0].casefold()]
+    except Exception as e: result["process_error"]=str(e)
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        user=ctypes.WinDLL("user32",use_last_error=True)
+        callback=ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+        user.EnumWindows.argtypes=[callback,w.LPARAM]
+        user.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
+        user.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
+        user.IsWindowVisible.argtypes=[w.HWND]
+        pids={int(p["pid"]) for p in result["processes"] if p["pid"].isdigit()}
+        @callback
+        def visit(hwnd,_):
+            pid=w.DWORD()
+            user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            title=ctypes.create_unicode_buffer(512)
+            user.GetWindowTextW(hwnd,title,len(title))
+            if pid.value in pids or "melon" in title.value.casefold() or "멜론" in title.value:
+                result["windows"].append({"pid":pid.value,"title":title.value,"visible":bool(user.IsWindowVisible(hwnd))})
+            return True
+        user.EnumWindows(visit,0)
+    except Exception as e: result["window_error"]=str(e)
+    return result
+
+def main():
+    p=argparse.ArgumentParser(description="Melon read-only diagnostic")
+    p.add_argument("--session-id",default="")
+    p.add_argument("--worker",action="store_true",help=argparse.SUPPRESS)
+    p.add_argument("--action",choices=sorted(ACTIONS),help=argparse.SUPPRESS)
+    p.add_argument("--value",type=float,help=argparse.SUPPRESS)
+    args=p.parse_args()
+    if args.worker:
+        try:
+            result=asyncio.run(query(args.session_id,args.action,args.value))
+            print(json.dumps(result,ensure_ascii=False),flush=True)
+            return 0
+        except Exception as e:
+            print(json.dumps({"connected":False,"error":f"{type(e).__name__}: {e}"},ensure_ascii=False),flush=True)
+            return 1
+    if args.action: p.error("diagnostic is read-only")
+    print("ECL Melon diagnostic v2",flush=True)
+    print("[1/2] Melon process / window check",flush=True)
+    print(json.dumps(desktop_check(),ensure_ascii=False,indent=2),flush=True)
+    print("[2/2] Windows GSMTC session check (max 9 seconds)",flush=True)
+    try:
+        result=isolated_query(args.session_id)
+        print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
         return 0 if result.get("connected") else 1
     except Exception as e:
-        print(json.dumps({"connected":False,"error":str(e)},ensure_ascii=False,indent=2))
+        print(json.dumps({"connected":False,"error":str(e)},ensure_ascii=False,indent=2),flush=True)
         return 1
 if __name__=="__main__": sys.exit(main())
