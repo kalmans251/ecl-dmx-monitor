@@ -122,3 +122,6 @@ python server.py
 ### GPU 사람 검출 및 슬립 재생 제어
 Windows Python에서 `python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml` 후 `python -m pip install onnxruntime-directml pywinauto`를 실행한다. DirectML은 DirectX 12 GPU를 사용하며 일부 연산은 CPU에 배치될 수 있다. `python person_detection.py --check --device gpu`로 GPU provider 초기화 및 실제 추론 확인. NVIDIA CUDA 환경을 별도로 갖춘 경우 onnxruntime-gpu도 지원한다(동일 환경에 ORT 변형을 혼합 설치하지 않는다). 기본 auto는 DML/CUDA 우선, CPU 대체 시 명시 표시. person_device:gpu는 GPU 실패를 오류로 처리한다. person_gpu_index:0, person_gpu_fps:20, camera_capture_fps:20. 인원수는 최신 프레임의 NMS 이후 사람 객체 수이며 누적 방문자 수가 아니다. 입력/추론/브라우저 FPS는 별개이다.
 슬립 오디오 페이드 ON이면 0% 도달 후 Melon의 고유 재생 버튼을 UI Automation으로 1회 호출하고 버튼 상태 변화를 확인한다. 이전에 이 프로그램이 일시정지한 동일 창/곡만 기상 시 재개한다. 명령 중에도 카메라/DMX는 독립 실행한다. 20초 제한, 실패 표시, 자동 재시도/전역 미디어 키 없음. 재개 완료 또는 오류 후 페이드 인. 멜론 창을 표시/복원 상태로 유지한다. 기존 UIA 접근성 문제로 실제 제어가 실패할 수 있다. sleep_pause_melon:false로 기존 페이드 전용 복귀. 실제 Windows/GPU/멜론 테스트 필요.
+
+### 멜론 제어 응답 및 방문 누적
+재생 버튼 전용 단일 UIA 자식 프로세스를 유지한다. 자동 운전에서 1회 사전 탐색 후 캐시를 재사용하고, 실패 시 20초 간격으로 준비를 재시도한다. 실제 명령은 슬립/기상 때만 실행하며 15초 제한, 타임아웃 시 자식 종료 및 명령 자동 재실행 없음. 캐시 상태와 소요 시간을 표시한다. 기본 기상 지연 0.3초(기존 config의 설정값은 유지). 페이드 시간과 일시정지 후 동일 곡/창 재개 조건 유지. 현재 인원은 프레임 검출 수, 누적은 박스 위치 추적을 통해 신규 트랙이 두 번 관측되면 1명 추가한다. 최대 2초 미검출 유예. 서버 재실행 시 누적 초기화. 얼굴/신원 식별 및 장기 재식별은 하지 않으므로 재입장, 가림, 교차 이동 시 중복/누락 가능. 자동 운전 판단은 누적이 아닌 현재 인원만 사용한다.

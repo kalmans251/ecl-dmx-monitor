@@ -120,12 +120,12 @@ function renderOperation(s){
  status('personBadge',people,d.fresh&&d.count>0);status('opPerson',people,d.fresh&&d.count>0);
  $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'')+(d.warning?' · '+d.warning:'');
  $('personFps').textContent=d.fresh&&d.fps!=null?'검출 '+d.fps+' FPS':'검출 FPS —';
- $('personCount').textContent=d.fresh?d.count:'—';$('personDevice').textContent='연산 '+(d.device||'—')+' · '+(d.provider||'대기');
+ $('personCount').textContent=d.fresh?d.count:'—';$('personTotal').textContent=d.total_count??0;$('personDevice').textContent='연산 '+(d.device||'—')+' · '+(d.provider||'대기');
  status('opDetector',d.fresh?'온라인':'대기 / 오류',d.fresh);
  const badge=$('operationBadge');badge.textContent=a.player?.phase==='resuming'?'● RESUMING':a.player?.phase==='pausing'?'● PAUSING':a.phase==='fading_out'?'● FADING OUT':a.phase==='fading_in'?'● FADING IN':o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
  $('operationReason').textContent=o.reason;$('countdown').textContent=o.remaining==null?'':o.remaining+'초';
  $('outputError').textContent=a.error||'';
- const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'');
+ const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'')+(p.cache?' · 캐시 '+({ready:'준비',warming:'탐색 중',waiting:'대기'}[p.cache]||p.cache):'')+(p.elapsed_ms!=null?' · '+p.elapsed_ms+' ms':'')+(p.warm_error?' · '+p.warm_error:'');
  const lit=s.dmx_enabled&&!s.sleep_blackout&&s.output_enabled&&s.mode!==0&&!s.dmx_error&&s.output_recent;
  status('opDmx',!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':lit?'활성':'소등 / 대기',lit);
  status('dmxOutput',lit?'활성':s.sleep_blackout?'슬립 소등':!s.output_enabled||s.mode===0?'소등':'대기',lit);

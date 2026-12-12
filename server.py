@@ -173,7 +173,7 @@ class App:
             while not self.stop.is_set():
                 op=self.operation.tick(self.detector.state())
                 with self.output_lock:
-                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep')
+                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep',prepare=op['auto'] and op['sleep_enabled'] and op['mute_sleep'])
                     out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'])
                     out['player']=self.player.state()
                     self.output_state=out
@@ -197,6 +197,7 @@ class App:
     def close(self):
         self.stop.set();self.detector.stop.set();self.audio.stop.set();self.beat.stop.set();self.camera.stop.set()
         if self.operation_thread is not None:self.operation_thread.join(timeout=3)
+        self.player.close()
         self.engine.close()
 
 def handler(app):

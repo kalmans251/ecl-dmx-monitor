@@ -10,6 +10,7 @@ from pathlib import Path
 import threading
 import time
 import urllib.request
+from visitor_counter import VisitorCounter
 
 ROOT=Path(__file__).resolve().parent
 MODEL=ROOT/"models"/"object_detection_yolox_2022nov.onnx"
@@ -176,7 +177,8 @@ class PersonDetector:
         self.confidence=float(cfg.get("person_confidence",.45))
         if not math.isfinite(self.confidence) or not .2<=self.confidence<=.9:raise ValueError("person_confidence .2~.9")
         self.result={"count":None,"updated":0.,"error":"사람 감지 초기화 중","method":"초기화","boxes":[]}
-        self.annotated=None
+        self.annotated=None;self.counter=VisitorCounter()
+        self.result['total_count']=0
     def state(self):
         with self.lock:s=self.result.copy()
         age=time.monotonic()-s.pop("updated",0.)
@@ -232,11 +234,12 @@ class PersonDetector:
                     if frame is None:raise RuntimeError("영상 디코딩 실패")
                     begin=time.monotonic();boxes=model.detect(frame);done=time.monotonic()
                     if done-stamp>=3:raise RuntimeError("검출 프레임 지연")
+                    total=self.counter.update(boxes,stamp)
                     # Render on exactly the analyzed frame, never a newer
                     # camera frame with stale coordinates.
                     for b in boxes:
                         x1,y1,x2,y2=b["box"];score=b["confidence"]
-                        label="PERSON" if score is None else f"PERSON {score*100:.0f}%"
+                        label=f"PERSON #{b['track_id']}" if score is None else f"#{b['track_id']} PERSON {score*100:.0f}%"
                         cv.rectangle(frame,(x1,y1),(x2-1,y2-1),(65,245,85),2)
                         (tw,th),base=cv.getTextSize(label,cv.FONT_HERSHEY_SIMPLEX,.5,1)
                         top=max(0,y1-th-base-5)
@@ -248,7 +251,7 @@ class PersonDetector:
                     last_done=done
                     with self.lock:
                         self.annotated=encoded.tobytes()
-                        self.result.update(count=len(boxes),boxes=boxes,updated=stamp,error="",infer_ms=round((done-begin)*1000),fps=fps)
+                        self.result.update(count=len(boxes),total_count=total,boxes=boxes,updated=stamp,error="",infer_ms=round((done-begin)*1000),fps=fps)
             except Exception as e:self.error("사람 감지 오류: "+str(e)[:100])
             # Yield CPU between inference calls, even after a slow inference.
             self.stop.wait(max(.005 if gpu else .10,interval-(time.monotonic()-started)))

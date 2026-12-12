@@ -3,7 +3,7 @@ import math
 import threading
 import time
 
-DEFAULTS={"auto":False,"sleep_enabled":True,"wake_delay":2,"sleep_delay":60,"mute_sleep":True,"blackout_sleep":True,"fade_out":3,"fade_in":3}
+DEFAULTS={"auto":False,"sleep_enabled":True,"wake_delay":0.3,"sleep_delay":60,"mute_sleep":True,"blackout_sleep":True,"fade_out":3,"fade_in":3}
 
 class Operation:
     def __init__(self,settings=None):
@@ -18,7 +18,8 @@ class Operation:
         if not isinstance(p,dict) or set(p)-set(DEFAULTS)-{"manual"}: raise ValueError("자동 운전 설정 오류")
         for k,v in p.items():
             if k in ("auto","sleep_enabled","mute_sleep","blackout_sleep") and type(v) is not bool: raise ValueError(k+" 설정 오류")
-            if k in ("wake_delay","sleep_delay") and (type(v) is not int or not (1 if k=="wake_delay" else 5)<=v<=(60 if k=="wake_delay" else 600)): raise ValueError(k+" 범위 오류")
+            if k=="wake_delay" and (type(v) not in (int,float) or not math.isfinite(v) or not .3<=v<=60):raise ValueError(k+" 범위 오류")
+            if k=="sleep_delay" and (type(v) is not int or not 5<=v<=600):raise ValueError(k+" 범위 오류")
             if k in ("fade_out","fade_in") and (type(v) is not int or not 1<=v<=10): raise ValueError(k+" 1~10초")
             if k=="manual" and v not in ("active","sleep"): raise ValueError("수동 운전 명령 오류")
         with self.lock:
@@ -62,7 +63,7 @@ class Operation:
             remaining=None
             if self.settings["auto"] and self.settings["sleep_enabled"]:
                 if self.sleep and self.present_since is not None:
-                    remaining=max(0,math.ceil(self.settings["wake_delay"]-(now-self.present_since)))
+                    remaining=max(0.,round(self.settings["wake_delay"]-(now-self.present_since),1))
                 elif not self.sleep and self.absent_since is not None:
                     remaining=max(0,math.ceil(self.settings["sleep_delay"]-(now-self.absent_since)))
             return {**self.settings,"sleeping":self.sleep,"mode":"SLEEP" if self.sleep else "ACTIVE" if self.settings["auto"] else "MANUAL",

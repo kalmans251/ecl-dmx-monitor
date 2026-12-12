@@ -24,7 +24,7 @@
   "operation": {
     "auto": false,
     "sleep_enabled": true,
-    "wake_delay": 2,
+    "wake_delay": 0.3,
     "sleep_delay": 60,
     "mute_sleep": true,
     "blackout_sleep": true,
