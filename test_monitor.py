@@ -5,7 +5,7 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
-from melon import validate_request, allowed_page, CHARTS
+from melon import validate_request, allowed_page, CHARTS, normalize_rows, cover_url
 class Test(unittest.TestCase):
     def setUp(self):
         self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
@@ -17,6 +17,19 @@ class Test(unittest.TestCase):
         for data in ({'chart':'other','action':'open'},{'chart':'my','action':'all'},{'chart':[],'action':'all'},{'chart':'top100','action':'click','url':'https://example.com'}):
             with self.assertRaises(ValueError): validate_request(data)
         self.assertFalse(allowed_page('https://www.melon.com.example.org/chart/'))
+    def test_catalog(self):
+        catalog='a'*32
+        self.assertEqual(validate_request({'chart':'top100','action':'track','song_id':'123','catalog':catalog}),('top100','track'))
+        self.assertEqual(validate_request({'chart':'top100','action':'search','query':'가수'}),('top100','search'))
+        for data in ({'chart':'top100','action':'track','song_id':'1;2','catalog':catalog},{'chart':'top100','action':'track','song_id':'123','catalog':'bad'},{'chart':'top100','action':'search','query':' '}):
+            with self.assertRaises(ValueError): validate_request(data)
+        rows=[{'song_id':'123','title':'곡','artist':'가수','rank':'1','cover':'https://cdnimg.melon.co.kr/a.jpg','playable':True},{'song_id':'123','title':'중복'},{'song_id':'bad','title':'잘못된 ID'}]
+        songs=normalize_rows(rows)
+        self.assertEqual(len(songs),1)
+        self.assertEqual(songs[0]['rank'],1)
+        self.assertTrue(songs[0]['playable'])
+        self.assertEqual(cover_url('https://cdnimg.melon.co.kr.example.org/a.jpg'),'')
+        self.assertEqual(cover_url('javascript:alert(1)'),'')
     def test_camera_url(self):
         cfg=self.cfg.copy()
         self.assertEqual(camera_url(cfg,{}),'')
