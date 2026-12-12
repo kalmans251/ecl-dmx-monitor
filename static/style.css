@@ -26,3 +26,5 @@ canvas.spectrum{display:block;width:100%;height:clamp(105px,13vh,160px);padding:
 .person-count{display:flex;align-items:baseline;gap:5px;color:var(--sub);font-size:11px}.person-count strong{margin-left:auto;font-size:24px;color:var(--green);font-variant-numeric:tabular-nums}#playerStatus{overflow-wrap:anywhere;color:var(--sub)}
 
 .total-count{border-top:1px solid #34404a;padding-top:5px}.total-count strong{color:#a3f576}
+
+.bass-panel{display:flex;flex-direction:column;gap:7px}.bass-panel .subheading{font-size:12px}.bass-panel label{font-size:11px;color:var(--sub)}.bass-compare{display:flex;gap:6px}.bass-compare button{flex:1;font-size:11px;padding:6px}.bass-compare button.selected{border-color:#55f43f;color:#55f43f;background:#1b3826}#bassState{font-size:10px;color:var(--sub)}#bassError{overflow-wrap:anywhere}

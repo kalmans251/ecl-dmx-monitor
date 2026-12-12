@@ -63,7 +63,7 @@ function renderLive(){
  const rate=f.fft?.sample_rate||0,level=Math.round(100*(f.fft?.level||0));
  $('fftRate').textContent='128 BAND'+(rate?' · '+(rate/1000).toFixed(1)+' kHz':'');
  $('audioLevel').textContent=level+'%';$('levelMeter').value=level;
- renderPulse(f.beat);
+ renderPulse(f.beat);renderBass(f.bass,f.bass_extra);
  $('liveStatus').textContent=f.simulated?'시뮬레이션 프레임':f.send_error?'DMX 송신 오류 · 계산 프레임':'실제 DMX 송신 프레임';
 }
 function acceptLive(f){
@@ -97,13 +97,17 @@ setInterval(()=>{
  $('liveRate').textContent=lastLiveAt&&now-lastLiveAt<1500?(received/Math.max(.1,elapsed)).toFixed(1)+' FPS':'연결 대기';
  received=0;rateSince=now;
  if(!lastLiveAt||now-lastLiveAt>1500){
-  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);
+  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);renderBass(null,false);
  }else $('pixels').classList.remove('stale');
 },1000);
 
 async function loadModes(){try{modes=await api('/api/modes');const el=$('modeSelect');el.replaceChildren();for(const [label,filter] of [['일반 조명',n=>n<100],['FFT 음악',n=>n>=100&&n<200],['AI 박자',n=>n>=200]]){const g=document.createElement('optgroup');g.label=label;for(const [key,name] of Object.entries(modes)){if(!filter(+key))continue;const o=document.createElement('option');o.value=key;o.textContent=key+' · '+name;g.append(o)}el.append(g)}if(state)el.value=state.mode}catch(e){msg(e.message)}}
 async function control(p){busy++;try{await api('/api/control',p);msg('조명 설정 적용')}catch(e){msg(e.message)}finally{busy--}}
 $('modeSelect').onchange=()=>control({mode:+$('modeSelect').value});
+$('bassOriginal').onclick=()=>control({mode:207});$('bassCompare').onclick=()=>control({mode:211});
+$('bassSensitivity').oninput=()=>$('bassSensitivityValue').textContent=(+$('bassSensitivity').value).toFixed(1)+'×';
+$('bassSensitivity').onchange=()=>control({bass_sensitivity:+$('bassSensitivity').value});
+function renderBass(b,extra){$('bassHits').textContent='저음 타격 '+(b?.count||0)+'회';$('bassRms').textContent=b?.fresh?'RMS '+b.rms.toFixed(4):'RMS —';status('bassState',extra?'HALF BEAT':b?.fresh&&b.age_ms!=null&&b.age_ms<100?'BASS HIT':b?.fresh?'LISTENING':'대기',!!extra);$('bassError').textContent=b?.error||'강한 반박자만 추가 점등 · 전체 AI 입력 유지'}
 $('outputSwitch').onchange=()=>control({output_enabled:$('outputSwitch').checked});
 $('off').onclick=()=>control({mode:0});
 const fields=[['brightness','%'],['speed','×'],['gain','×'],['volume','%']];
@@ -147,6 +151,8 @@ async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
  renderBeat(s.beat_ai);renderOperation(s);
+ if(!busy&&s.bass&&document.activeElement!==$('bassSensitivity')){$('bassSensitivity').value=s.bass.sensitivity;$('bassSensitivityValue').textContent=s.bass.sensitivity.toFixed(1)+'×'}
+ $('bassOriginal').classList.toggle('selected',s.mode===207);$('bassCompare').classList.toggle('selected',s.mode===211);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
  $('volume').disabled=s.output.volume==null||s.output.phase!=='active'||s.operation.mute_requested;
  if(!busy){if(document.activeElement!==$('modeSelect'))$('modeSelect').value=s.mode;if(document.activeElement!==$('outputSwitch'))$('outputSwitch').checked=s.output_enabled}

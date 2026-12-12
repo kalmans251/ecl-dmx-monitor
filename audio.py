@@ -1,5 +1,6 @@
 import asyncio, math, threading, time
 import numpy as np
+from bass_beat import BassDetector
 
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
 FFT_SIZE=4096
@@ -21,6 +22,7 @@ def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
 class Spectrum:
     def __init__(self, beat=None):
         self.beat=beat
+        self.bass=BassDetector()
         self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
         self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
         self.stop=threading.Event(); self.peak=np.full(10,.001); self.detail_peak=np.full(DISPLAY_BANDS,.001)
@@ -78,10 +80,15 @@ class Spectrum:
                             try:self.beat.report_capture(stream.get_input_latency())
                             except (OSError,AttributeError,ValueError):pass
                         samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0
+                        self.bass.reset()
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
+                            at=time.monotonic()
                             if self.beat is not None:self.beat.push(s,rate)
+                            # Keep the old 1024-sample capture/AI path. Only the
+                            # separate bass analyzer uses 512-sample sub-blocks.
+                            self.bass.feed(s,rate,at)
                             k=len(s)
                             if not k:continue
                             if k>=FFT_SIZE:samples[:]=s[-FFT_SIZE:]
@@ -95,6 +102,7 @@ class Spectrum:
                                 self.updated=time.monotonic()
             except Exception as e:
                 if self.beat is not None:self.beat.invalidate()
+                self.bass.reset()
                 with self.lock:self.error=str(e)[:160];self.levels=[0.]*10;self.detail=[0.]*DISPLAY_BANDS;self.updated=0
                 self.stop.wait(3)
 
