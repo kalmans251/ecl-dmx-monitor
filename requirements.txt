@@ -4,3 +4,6 @@ PyAudioWPatch>=0.2.12; sys_platform == 'win32'
 winrt-Windows.Media.Control; sys_platform == 'win32'
 winrt-Windows.Foundation; sys_platform == 'win32'
 pycaw; sys_platform == 'win32'
+
+playwright>=1.49,<2
+winrt-Windows.Media; sys_platform == 'win32'

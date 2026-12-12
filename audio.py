@@ -54,9 +54,19 @@ async def media(action='status', app_filter=''):
     if not session: raise RuntimeError('지원되는 미디어 세션 없음')
     if action!='status':
         methods={'play':'try_play_async','pause':'try_pause_async','next':'try_skip_next_async','previous':'try_skip_previous_async'}
-        if not await getattr(session,methods[action])(): raise RuntimeError('플레이어가 명령을 거부했습니다')
+        if action in ('shuffle_on','shuffle_off'):
+            accepted = await session.try_change_shuffle_active_async(action == 'shuffle_on')
+        elif action in ('repeat_all','repeat_off'):
+            from winrt.windows.media import MediaPlaybackAutoRepeatMode
+            accepted = await session.try_change_auto_repeat_mode_async(MediaPlaybackAutoRepeatMode.LIST if action == 'repeat_all' else MediaPlaybackAutoRepeatMode.NONE)
+        else:
+            accepted = await getattr(session,methods[action])()
+        if not accepted: raise RuntimeError('플레이어가 명령을 거부했습니다')
+
     props=await session.try_get_media_properties_async(); info=session.get_playback_info(); timeline=session.get_timeline_properties()
-    return {'title':props.title,'artist':props.artist,'app':session.source_app_user_model_id,'state':str(info.playback_status.name) if info else 'UNKNOWN','position':max(0,timeline.position.total_seconds()),'duration':max(0,timeline.end_time.total_seconds())}
+    controls = info.controls if info else None
+    caps = {k:bool(getattr(controls,v,False)) for k,v in {'play':'is_play_enabled','pause':'is_pause_enabled','next':'is_next_enabled','previous':'is_previous_enabled','shuffle_on':'is_shuffle_enabled','shuffle_off':'is_shuffle_enabled','repeat_all':'is_repeat_enabled','repeat_off':'is_repeat_enabled'}.items()}
+    return {'capabilities':caps,'title':props.title,'artist':props.artist,'app':session.source_app_user_model_id,'state':str(info.playback_status.name) if info else 'UNKNOWN','position':max(0,timeline.position.total_seconds()),'duration':max(0,timeline.end_time.total_seconds())}
 
 def volume(value=None):
     from pycaw.pycaw import AudioUtilities

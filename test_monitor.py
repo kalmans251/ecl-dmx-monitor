@@ -5,10 +5,18 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
+from melon import validate_request, allowed_page, CHARTS
 class Test(unittest.TestCase):
     def setUp(self):
         self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
     def tearDown(self): self.e.close()
+    def test_melon_requests(self):
+        self.assertEqual(validate_request({'chart':'top100','action':'shuffle'}),('top100','shuffle'))
+        for chart in CHARTS:
+            self.assertTrue(allowed_page(CHARTS[chart][1]))
+        for data in ({'chart':'other','action':'open'},{'chart':'my','action':'all'},{'chart':[],'action':'all'},{'chart':'top100','action':'click','url':'https://example.com'}):
+            with self.assertRaises(ValueError): validate_request(data)
+        self.assertFalse(allowed_page('https://www.melon.com.example.org/chart/'))
     def test_camera_url(self):
         cfg=self.cfg.copy()
         self.assertEqual(camera_url(cfg,{}),'')
