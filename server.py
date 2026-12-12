@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, media, volume
+from camera_config import configure_camera
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',199:'음악 자동 쇼'}
@@ -75,7 +76,7 @@ class Engine(Show):
 
 class Camera:
     def __init__(self,url):
-        self.url=url; self.lock=threading.Lock(); self.jpeg=None; self.updated=0.; self.error='RTSP URL 설정 필요' if not url else '연결 대기'; self.stop=threading.Event()
+        self.url=url; self.lock=threading.Lock(); self.jpeg=None; self.updated=0.; self.error='CCTV 비밀번호 설정 필요: python server.py --camera-setup' if not url else '연결 대기'; self.stop=threading.Event()
     def status(self):
         with self.lock: return {'fresh':time.monotonic()-self.updated<3,'error':self.error}
     def run(self):
@@ -170,9 +171,10 @@ def handler(app):
     return Handler
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); args=parser.parse_args()
+    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); parser.add_argument('--camera-setup',action='store_true'); args=parser.parse_args()
     cfg=json.loads((ROOT/'config.example.json').read_text()); path=Path(args.config)
     if path.exists(): cfg.update(json.loads(path.read_text(encoding='utf-8')))
+    configure_camera(cfg, path, force=args.camera_setup, simulate=args.simulate)
     if args.simulate: cfg['dmx_enabled']=False
     if cfg['host'] not in ('127.0.0.1','localhost') and len(cfg['access_token'])<24: raise SystemExit('LAN 접속 시 access_token 24자 이상 필요')
     if not 0<=cfg['initial_brightness']<=100 or not 0<=cfg['universe']<=32767: raise SystemExit('설정 범위 오류')

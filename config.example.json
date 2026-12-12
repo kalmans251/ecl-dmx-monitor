@@ -8,5 +8,9 @@
   "camera_url": "",
   "camera_ip": "192.168.1.60",
   "media_app_filter": "",
-  "access_token": ""
+  "access_token": "",
+  "camera_user": "admin",
+  "camera_port": 554,
+  "camera_stream": "stream1",
+  "camera_password": ""
 }

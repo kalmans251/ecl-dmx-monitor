@@ -4,10 +4,20 @@ import numpy as np
 from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
+from camera_config import camera_url
 class Test(unittest.TestCase):
     def setUp(self):
         self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
     def tearDown(self): self.e.close()
+    def test_camera_url(self):
+        cfg=self.cfg.copy()
+        self.assertEqual(camera_url(cfg,{}),'')
+        cfg['camera_password']='a@b:c'
+        self.assertEqual(camera_url(cfg,{}),'rtsp://admin:a%40b%3Ac@192.168.1.60:554/stream1')
+        cfg['camera_stream']='stream2'
+        self.assertEqual(camera_url(cfg,{'ECL_CAMERA_PASSWORD':'test'}),'rtsp://admin:test@192.168.1.60:554/stream2')
+        cfg['camera_url']='rtsp://example/custom'
+        self.assertEqual(camera_url(cfg,{}),cfg['camera_url'])
     def test_v10(self):
         original=Show(self.cfg['artnet_ip'],0)
         try:
