@@ -280,7 +280,7 @@ class BeatTracker:
                     "auto_sync":self.auto_sync,"effective_lead_ms":self.scheduled_lead if next_at is not None else self.effective_lead(),
                     "phase_error_ms":self.phase_error_ms if fresh else None,
                     "prediction_locked":next_at is not None,"visual_predicted":predicted,"visual_age_ms":age,
-                    "visual_count":count,"memory_support":self.memory_support if fresh and next_at is not None else 0}
+                    "visual_count":count,"confirmed_age_ms":round((now-self.confirmed_at)*1000,1) if fresh and self.confirmed_at else None,"memory_support":self.memory_support if fresh and next_at is not None else 0}
     def accept(self,peaks,rate,generation,end,end_at,length,now,elapsed):
         with self.lock:
             if generation!=self.generation or now-self.last_loud>.25 or now-self.end_at>.35: return

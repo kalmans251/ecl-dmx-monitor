@@ -151,7 +151,7 @@ class OnsetDetector:
 def classify_phase(beat,onset):
     """Estimate subdivision from confirmed/predicted beat phase only."""
     if not beat.get("fresh") or not beat.get("prediction_locked"):return "ONSET"
-    bpm=beat.get("bpm");age=beat.get("visual_age_ms")
+    bpm=beat.get("bpm");age=beat.get("confirmed_age_ms")
     ages=[v for v in onset.get("ages_ms",[]) if v is not None and v<90]
     if not bpm or age is None or not ages:return "ONSET"
     period=60000/bpm
@@ -167,6 +167,14 @@ def rhythm_color(mode,x,y,beat,onset,eq):
     low,mid,high=p
     age=beat.get("age_ms")
     main=(1-age/105.) if beat.get("fresh") and age is not None and 0<=age<105 else 0.
+    # A late confirmed neural beat can refer to an attack which already lit
+    # the railing. Compare the source beat time to the observed onset rather
+    # than the delayed inference/visual pulse time.
+    confirmed=beat.get("confirmed_age_ms")
+    if not beat.get("visual_predicted") and confirmed is not None:
+        ages=onset.get("ages_ms",())
+        if any(v is not None and 0<=v<=260 and abs(v-confirmed)<=65 for v in ages):
+            main=0.
     strongest=max(low,mid,high)
     if mode==211:
         return (0.,0.,0.,max(main,strongest*.76))

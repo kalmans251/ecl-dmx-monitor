@@ -24,6 +24,10 @@ class RhythmTests(unittest.TestCase):
         self.assertEqual(rhythm_color(212,0,0,{},o,(0,0,0,0)),(0,0,0,.8))
         self.assertEqual(rhythm_color(211,0,0,{},{"pulse":[0,0,0]},(0,0,0,0)),(0,0,0,0))
         self.assertGreater(rhythm_color(214,0,0,{},o,(0,0,0,0))[3],rhythm_color(215,0,0,{},o,(0,0,0,0))[3])
+    def test_late_neural_duplicate(self):
+        beat={"fresh":True,"age_ms":0,"confirmed_age_ms":120,"visual_predicted":False}
+        onset={"pulse":[0,0,0],"ages_ms":[105,None,None]}
+        self.assertEqual(rhythm_color(211,0,0,beat,onset,(0,0,0,0)),(0,0,0,0))
     def test_phase_unlocked(self):
         self.assertEqual(classify_phase({"fresh":True,"bpm":120},{"ages_ms":[0]}),"ONSET")
 if __name__=="__main__":unittest.main()

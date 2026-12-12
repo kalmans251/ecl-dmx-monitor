@@ -141,7 +141,7 @@ class MusicMemory:
         with self.lock:
             if self.enabled==value:return
             self.enabled=value;self.epoch+=1;self.hint=None;self.onset_cache=None
-            self.snapshot_data.update(status="waiting" if value else "disabled",profile=None,observations=0,matches=0,mode="LIVE AI",error="")
+            self.snapshot_data.update(status="waiting" if value else "disabled",profile=None,observations=0,matches=0,onsets=0,mode="LIVE AI",error="")
 
     def enqueue(self,item):
         # No SQL, FFT or blocking queue operations on audio/inference threads.
@@ -219,7 +219,7 @@ class MusicMemory:
         self.last_audio_at=0.
         with self.lock:
             self.hint=None;self.onset_cache=None
-            self.snapshot_data.update(profile=None,observations=0,matches=0,mode="LIVE AI",status="listening" if self.enabled else "disabled")
+            self.snapshot_data.update(profile=None,observations=0,matches=0,onsets=0,mode="LIVE AI",status="listening" if self.enabled else "disabled")
 
     def enroll(self):
         db=self.db;now=time.time()
