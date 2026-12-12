@@ -151,7 +151,7 @@ def handler(app):
         def log_message(self,*args): pass
         def reply(self,status,body,kind='application/json; charset=utf-8'):
             if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False).encode()
-            self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(body))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','strict-origin-when-cross-origin' if kind.startswith('text/html') else 'no-referrer'); self.end_headers(); self.wfile.write(body)
+            self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(body))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); self.wfile.write(body)
         def allowed(self):
             # Local by default; for LAN access a shared token is mandatory. Never expose via WAN.
             token=app.cfg['access_token']; supplied=self.headers.get('X-Access-Token','')
@@ -162,7 +162,7 @@ def handler(app):
             return True
         def do_GET(self):
             path=urlsplit(self.path).path
-            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css'),'/youtube-player.js':('youtube-player.js','application/javascript')}
+            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
             if path in static:
                 name,typ=static[path]; return self.reply(200,(ROOT/'static'/name).read_bytes(),typ+'; charset=utf-8')
             if not self.allowed(): return
@@ -190,7 +190,7 @@ def handler(app):
     return Handler
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); parser.add_argument('--camera-setup',action='store_true'); args=parser.parse_args()
+    parser=argparse.ArgumentParser(); parser.add_argument('--config',default=str(ROOT/'config.json')); parser.add_argument('--simulate',action='store_true'); parser.add_argument('--camera-setup',action='store_true'); parser.add_argument('--split',action='store_true',help='Open normal Chrome monitoring and music windows side by side'); parser.add_argument('--chrome-profile',default=None,help='Optional existing Chrome profile directory name'); args=parser.parse_args()
     cfg=json.loads((ROOT/'config.example.json').read_text()); path=Path(args.config)
     if path.exists(): cfg.update(json.loads(path.read_text(encoding='utf-8')))
     configure_camera(cfg, path, force=args.camera_setup, simulate=args.simulate)
@@ -201,6 +201,14 @@ def main():
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
+    if args.split:
+        import subprocess, sys
+        if sys.platform=='win32':
+            launch=[sys.executable,str(ROOT/'split_windows.py'),'--port',str(cfg['port'])]
+            if args.chrome_profile: launch+=['--profile',args.chrome_profile]
+            try: subprocess.Popen(launch,cwd=str(ROOT))
+            except OSError as e: print(f'Chrome split launcher failed: {e}',flush=True)
+        else: print('Split window launcher is supported on Windows only.',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close(); app.close()

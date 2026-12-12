@@ -23,18 +23,19 @@ Copy-Item config.example.json config.json
 
 OpenCV/FFmpeg가 RTSP를 받아 JPEG로 변환하고 브라우저가 최신 영상만 읽는다. 약 8~10 FPS, 최대 가로 1280px. 연결에 실패하면 카메라의 RTSP 포트와 실제 카메라 계정을 확인한다. 영상은 녹화하지 않는다.
 
-## 음악 (공식 YouTube IFrame Player API)
+## 음악 (일반 Chrome 분할 창)
 
-기존 ECL YouTube Music Bridge 확장은 chrome://extensions 에서 비활성화하거나 삭제한다. 서버는 더 이상 브리지 토큰을 생성하거나 브리지 명령을 처리하지 않는다. 기존 확장/ytmusic.py 소스는 이전 방식 참고용으로만 보존했다.
+YouTube Music 전체 페이지를 일반 Chrome에서 표시한다. IFrame과 Chrome 확장 연동은 사용하지 않는다. 이전 관련 소스는 참고용으로만 보존된다. 기존 ECL YouTube Music Bridge 확장을 chrome://extensions 에서 비활성화 또는 제거한다.
 
-1. 서버를 실행하고 모니터링 페이지를 Ctrl+F5로 갱신한다.
-2. YouTube Music 또는 YouTube에서 공개 재생목록의 공유 링크를 복사해 모니터링 입력란에 붙여 넣고 불러오기를 누른다.
-3. 공식 영상 플레이어가 준비되면 재생 버튼을 직접 누른다. 이전/다음, 셔플, 전체 반복, 정지, 재생 위치는 공식 IFrame API로 제어한다. 최근 링크는 브라우저에 저장한다. 자동 재생은 하지 않는다.
-4. 영상은 표시 상태로 유지하고, 탭을 숨기거나 영상이 화면 밖으로 이동하면 일시정지한다. 광고와 공식 컨트롤을 보존한다. 음원 다운로드, 추출, 우회 및 숨김 재생은 구현하지 않는다.
+```powershell
+python server.py --split
+```
 
-YouTube Music 사이트 자체를 삽입하지 않는다. 공유 링크에서 공개 영상/목록 ID를 읽어 공식 YouTube 플레이어에 전달한다. 자동 믹스, 비공개 목록, 삽입 제한 영상은 지원하지 않는다. 인기차트 검색 API, 한 곡 반복 및 별도 YouTube Music 계정 연동은 제공하지 않는다. IFrame 제어에는 Data API 키가 필요하지 않다. 공식 문서 https://developers.google.com/youtube/iframe_api_reference 및 https://developers.google.com/youtube/terms/developer-policies 참고.
+또는 Windows에서 start_split.bat를 실행한다. 일반 Chrome 모니터링 창을 왼쪽 60%, YouTube Music 창을 오른쪽 40%에 배치한다. 주 모니터의 작업표시줄 제외 작업 영역 기준이다. 이미 해당 제목의 Chrome 창이 하나 있으면 재사용하고, 여러 개거나 없으면 새 일반 창을 연다. 제목으로 확인 가능한 창만 이동한다. 로그인 프로필은 기본 Chrome 프로필을 사용하며 로그인이나 계정 선택은 직접 수행한다. 필요시 `python server.py --split --chrome-profile "Profile 1"`처럼 기존 프로필 디렉터리명을 지정한다(이미 열린 제목 일치 창은 재사용될 수 있으므로 다른 프로필 사용 시 해당 창을 먼저 닫는다). Chrome을 강제 종료하지 않고 브라우저 보안을 변경하지 않는다.
 
-HTML 응답은 strict-origin-when-cross-origin Referrer-Policy를 사용한다. 음악은 모니터링을 연 브라우저 PC에서 출력된다. 기존 FFT/AI는 일반 PC 오디오 분석 기능으로 유지하며 YouTube 전용 음원 추출/수집 기능은 추가하지 않았다. 분석/조명 동기화 및 공공장소 상업적 사용권은 별도 확인 필요. 현장 브라우저 실재생 시험 필요.
+이미 서버가 실행 중이면 `python split_windows.py --port 8080`만 실행해 창을 배치할 수 있다. 비율 변경은 `--ratio 0.5` 등으로 지정한다. 일반 서버 전용 실행은 `python server.py` 그대로다. 모니터링 창이 식별되지 않거나 자동 배치가 실패하면 Windows Win+왼쪽/오른쪽 키로 직접 배치한다. 다중 모니터에서는 주 모니터에 배치한다. 실제 Windows/Chrome 배치 검증은 현장 필요.
+
+음악 검색, 로그인, 인기차트, 재생·셔플·반복은 오른쪽 공식 사이트에서 직접 조작한다. 모니터링에는 PC 출력 볼륨, FFT/AI 및 조명 설정을 유지한다. WASAPI는 기존 PC 전체 출력 분석이며 음악 사이트 전용 추출이나 저장은 하지 않는다. 음악의 공공장소 상업적 재생 및 분석/조명 동기화 권한은 별도 확인해야 한다.
 
 ## AI 박자 추적 (선택 설치)
 

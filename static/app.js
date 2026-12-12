@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('eclToken')||'', modes={},tab='show',state=null,cameraUrl='',busy=0;
 function headers(){return {'X-Access-Token':token,'Content-Type':'application/json'}}
-async function api(path,body){const limit=6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 실제 재생 상태 확인 후 다시 요청');throw e}}
+async function api(path,body){const limit=6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
 function msg(s){$('message').textContent=s}
 function setToken(){const v=prompt('설정 파일의 access_token (로컬 기본값은 빈 값)',token);if(v!==null){token=v;sessionStorage.setItem('eclToken',v);loadModes()}}
 $('token').onclick=setToken;
