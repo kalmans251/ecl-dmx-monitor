@@ -51,6 +51,7 @@ function target(el){
  if(eligible(inner))return inner;
  return eligible(el)&&el.matches('yt-icon-button,tp-yt-paper-icon-button')?el:null;
 }
+let scanCache=null;
 function controlButton(action){
  // The player bar uses custom clickable hosts. Prefer their exact selectors,
  // including the scoped class pattern used by the public YouTube Music UI.
@@ -60,9 +61,8 @@ function controlButton(action){
  }
  // Limit matching to actual player controls; never select playlist-header shuffle
  // or unrelated navigation buttons.
- const scopes=[...document.querySelectorAll('ytmusic-player-bar,#player-bar,ytmusic-player-page #player-controls,ytmusic-player-page #player-bar,ytmusic-player-page ytmusic-player-controls,ytmusic-player-page .player-controls')];
- for(const scope of scopes){
-   const roots=deepRoots(scope);
+ const scopes=scanCache||[...document.querySelectorAll('ytmusic-player-bar,#player-bar,ytmusic-player-page #player-controls,ytmusic-player-page #player-bar,ytmusic-player-page ytmusic-player-controls,ytmusic-player-page .player-controls')].map(scope=>deepRoots(scope));
+ for(const roots of scopes){
    for(const selector of CONTROL[action]||[]){
      for(const root of roots)for(const el of root.querySelectorAll(selector)){
        const b=target(el);if(b)return b;
@@ -121,6 +121,8 @@ function repeatMode(el){
  return null;
 }
 function state(){
+ scanCache=[...document.querySelectorAll('ytmusic-player-bar,#player-bar,ytmusic-player-page #player-controls,ytmusic-player-page #player-bar,ytmusic-player-page ytmusic-player-controls,ytmusic-player-page .player-controls')].map(scope=>deepRoots(scope));
+ try{
  const bar=document.querySelector(BAR),v=mediaElement();
  const md=navigator.mediaSession?.metadata;
  const cap={};
@@ -137,6 +139,7 @@ function state(){
  return {title,artist:md?.artist||text(bar?.querySelector('.byline')),album:md?.album||'',
  state:document.querySelector('.ad-showing')?'AD':!v||(!title&&!v.currentSrc)?'UNKNOWN':v.paused?'PAUSED':v.readyState<3?'BUFFERING':'PLAYING',
  position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,capabilities:cap,shuffle,repeat,page_type:pageType,playlist_title:playlistTitle};
+ }finally{scanCache=null}
 }
 function check(expires){if(!Number.isFinite(expires)||Date.now()/1000>=expires)throw Error('명령 만료: 실제 재생 상태를 확인하세요')}
 async function waitFor(fn,expires,ms=6500){const until=Date.now()+ms;do{check(expires);const result=fn();if(result)return result;await sleep(200)}while(Date.now()<until);throw Error('공식 페이지 요소를 찾지 못했습니다')}
@@ -251,7 +254,7 @@ async function execute(msg){
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  if(sender.id!==chrome.runtime.id)return;
- if(msg.type==='state'){respond({ok:true,state:state(),url:location.href});return}
+ if(msg.type==='state'){try{respond({ok:true,state:state(),url:location.href})}catch(e){respond({ok:false,state:{error:'플레이어 상태 읽기 실패: '+String(e.message||e).slice(0,120)},url:location.href})}return}
  if(msg.type==='execute'){execute(msg).then(data=>respond({ok:true,...data}),e=>respond({ok:false,error:String(e.message||e).slice(0,200)}));return true}
 });
 function tick(){try{chrome.runtime.sendMessage({type:'tick'}).catch(()=>{})}catch(e){}}

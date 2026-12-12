@@ -1,7 +1,8 @@
 'use strict';
 const BASE='https://music.youtube.com';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let running=false,lastOpen=0;
+let running=false,lastOpen=0,commandRunning=false;
+function bounded(p,ms,label){let timer;return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' 응답 시간 초과')),ms)})]).finally(()=>clearTimeout(timer));}
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
 function isMusic(url){try{return new URL(url).origin===BASE}catch(e){return false}}
 function check(cmd){if(!cmd||!Number.isFinite(cmd.expires)||Date.now()/1000>=cmd.expires)throw Error('명령 만료')}
@@ -19,12 +20,14 @@ async function bridge(cfg,path,body){
 async function sendMusic(id,msg){
  const tab=await chrome.tabs.get(id);
  if(!isMusic(tab.url))throw Error('YouTube Music 탭 아님');
- try{return await chrome.tabs.sendMessage(id,msg)}
+ const timeout=msg.type==='state'?1500:Math.max(100,Math.min(16000,msg.expires*1000-Date.now()));
+ try{return await bounded(chrome.tabs.sendMessage(id,msg),timeout,msg.type==='state'?'음악 탭 상태':'음악 명령')}
  catch(e){
    // Retry only when no listener received the command, never after an ambiguous disconnect.
    if(!/Receiving end does not exist|Could not establish connection/i.test(String(e.message||e)))throw e;
-   await chrome.scripting.executeScript({target:{tabId:id},files:['content.js']});
-   return chrome.tabs.sendMessage(id,msg);
+   await bounded(chrome.scripting.executeScript({target:{tabId:id},files:['content.js']}),1500,'음악 탭 스크립트');
+   if(msg.type==='execute')check(msg);
+   return bounded(chrome.tabs.sendMessage(id,msg),msg.type==='state'?1500:Math.max(100,Math.min(16000,msg.expires*1000-Date.now())), '음악 탭');
  }
 }
 async function tabState(id){
@@ -120,18 +123,18 @@ async function pump(allowOpen=false){
  try{
    const cfg=await chrome.storage.local.get(['port','token','player','browse']);
    if(!TOKEN.test(cfg.token||'')||!Number.isInteger(cfg.port))return;
-   const player=await resolvePlayer(cfg,allowOpen);
+   const player=await bounded(resolvePlayer(cfg,allowOpen),6500,'음악 탭 검색');
    if(player!==cfg.player){cfg.player=player;await chrome.storage.local.set({player});}
    const snapshot=await tabState(player);
-   const r=await bridge(cfg,'poll',{state:{...snapshot,tab_ready:!snapshot.error}});
+   const r=await bridge(cfg,'poll',{state:{...snapshot,tab_ready:!snapshot.error,extension_version:chrome.runtime.getManifest().version}});
    if(!r.command)return;
-   let result;
-   try{if(r.command.action!=='current'&&!Number.isInteger(cfg.player))throw Error('음악 탭 자동 연결 대기 또는 여러 탭 존재: 확장 팝업에서 재생 탭 지정');result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
+   let result;commandRunning=true;
+   try{if(r.command.action!=='current'&&!Number.isInteger(cfg.player))throw Error('음악 탭 자동 연결 대기 또는 여러 탭 존재: 확장 팝업에서 재생 탭 지정');result=await bounded(execute(cfg,r.command),Math.max(100,Math.min(30000,r.command.expires*1000-Date.now())),'음악 명령');if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
    catch(e){result={ok:false,error:String(e.message||e).slice(0,200)}}
    // Never retry playback commands. A late completion can be rejected by server.
    await bridge(cfg,'complete',{id:r.command.id,result});
- }catch(e){/* next heartbeat reports status; no command replay */}
- finally{running=false}
+ }catch(e){console.warn('ECL bridge:',String(e.message||e))}
+ finally{commandRunning=false;running=false}
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  if(sender.id!==chrome.runtime.id)return;
@@ -149,13 +152,19 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  if(msg.type==='pair'){
    (async()=>{
      if(!Number.isInteger(msg.port)||msg.port<1||msg.port>65535||typeof msg.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(msg.token))throw Error('서버 포트 또는 pairing token 확인');
-     if(running)throw Error('음악 요청 처리 중');
+     if(commandRunning)throw Error('이전 음악 명령 실행 중입니다. 완료/시간 초과 후 다시 연결하세요.');
+     // Routine heartbeat is not a playback command. Wait briefly for its release.
+     for(let i=0;running&&i<25;i++)await sleep(100);
+     if(running)throw Error('확장 연결 확인 중입니다. 잠시 후 다시 연결하세요.');
+     running=true;
+     try{
      const [active]=await chrome.tabs.query({active:true,currentWindow:true});
      if(!active||!isMusic(active.url))throw Error('YouTube Music 탭에서 확장 아이콘을 누르세요');
      const cfg={port:msg.port,token:msg.token,player:active.id};
      const state=await tabState(active.id);
      if(state.error)throw Error('음악 탭을 새로고침한 후 다시 연결하세요');
-     await bridge(cfg,'complete',{id:'pair-check',result:{}});await chrome.storage.local.set(cfg);pump();return {ok:true};
+     await bridge(cfg,'complete',{id:'pair-check',result:{}});await chrome.storage.local.set({...cfg,browse:null});return {ok:true};
+     }finally{running=false;pump();}
    })().then(respond,e=>respond({error:e.message}));return true
  }
  if(msg.type==='unpair'){

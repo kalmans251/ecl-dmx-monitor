@@ -96,7 +96,7 @@ def bridge_token(root):
 def clean_state(data):
     if not isinstance(data,dict): return {"error":"YouTube Music 탭 연결 대기"}
     out={"app":"YouTube Music"}
-    for k in ("title","artist","album","error","playlist_title"):
+    for k in ("title","artist","album","error","playlist_title","extension_version"):
         v=data.get(k)
         if isinstance(v,str): out[k]=v[:200]
     out["tab_ready"]=data.get("tab_ready") is True or ("tab_ready" not in data and not out.get("error"))
@@ -128,8 +128,10 @@ class YouTubeMusic:
     def state(self):
         with self.lock:
             fresh=time.monotonic()-self.last_seen<45 and bool(self.last_seen)
-            if not fresh: return {"error":"Chrome 확장 연결 대기: YouTube Music 탭과 확장 설정 확인","bridge_connected":False}
-            return {**self.snapshot,"bridge_connected":True}
+            p=self.pending
+            request={"stage":"idle"} if not p else {"stage":"executing" if p["sent"] else "queued","action":p["command"]["action"],"remaining_s":max(0,round(p["deadline"]-time.monotonic(),1))}
+            if not fresh: return {"error":"Chrome 확장 연결 대기: YouTube Music 탭과 확장 설정 확인","bridge_connected":False,"request":request}
+            return {**self.snapshot,"bridge_connected":True,"request":request}
 
     def poll(self, data):
         if not isinstance(data,dict) or set(data)!={"state"}: raise ValueError("Invalid bridge poll")
@@ -138,6 +140,7 @@ class YouTubeMusic:
             p=self.pending
             if self.closed or not p or p["sent"] or time.monotonic()>=p["deadline"]: return {"command":None}
             p["sent"]=True
+            p["delivery"].set()
             return {"command":{"id":p["id"],"expires":time.time()+max(0,p["deadline"]-time.monotonic()),**p["command"]}}
 
     def complete(self,data):
@@ -155,10 +158,17 @@ class YouTubeMusic:
         with self.lock:
             if self.closed or not self.last_seen or time.monotonic()-self.last_seen>=45: raise RuntimeError("Chrome 확장 미연결: 일반 Chrome에서 YouTube Music을 열고 확장을 연결하세요")
             if self.pending: raise RuntimeError("이전 음악 명령 처리 중")
-            p={"id":uuid4().hex,"command":command,"event":threading.Event(),"deadline":time.monotonic()+40,"sent":False,"result":None}
+            timeout=12 if command["action"] in ("current","transport") else 35
+            p={"id":uuid4().hex,"command":command,"event":threading.Event(),"delivery":threading.Event(),"deadline":time.monotonic()+timeout,"sent":False,"result":None}
             self.pending=p
         try:
-            if not p["event"].wait(40) or p["result"] is None: raise RuntimeError("음악 요청 시간 초과: 실제 재생 상태를 확인하세요. 자동 재시도하지 않습니다.")
+            if not p["delivery"].wait(5):
+                with self.lock:
+                    if not p["sent"]:
+                        if self.pending is p: self.pending=None
+                        raise RuntimeError("Chrome 확장이 5초 내 명령을 받지 못했습니다. 확장 1.2.2 및 모니터링 탭 새로고침 확인")
+            if not p["event"].wait(max(0,p["deadline"]-time.monotonic())) or p["result"] is None:
+                raise RuntimeError("Chrome 명령 응답 시간 초과: 실제 재생 상태를 확인하세요. 자동 재시도하지 않습니다.")
             result=p["result"]
             if result.get("ok") is not True: raise RuntimeError(str(result.get("error","Chrome 명령 실패"))[:200])
             return result
@@ -216,4 +226,4 @@ class YouTubeMusic:
     def close(self):
         with self.lock:
             self.closed=True
-            if self.pending: self.pending["event"].set()
+            if self.pending: self.pending["delivery"].set(); self.pending["event"].set()

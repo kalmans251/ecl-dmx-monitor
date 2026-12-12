@@ -43,6 +43,28 @@ class Test(unittest.TestCase):
         self.assertTrue(s['capabilities']['shuffle_toggle']); self.assertTrue(s['capabilities']['repeat_one'])
         self.assertIsNone(clean_state({'shuffle':'true','repeat':'unknown'})['shuffle'])
         self.assertIsNone(clean_state({'repeat':'unknown'})['repeat'])
+    def test_bridge_command_delivery(self):
+        import tempfile, threading, time
+        with tempfile.TemporaryDirectory() as root:
+            bridge=YouTubeMusic(root)
+            bridge.poll({'state':{'tab_ready':True}})
+            results=[]
+            th=threading.Thread(target=lambda:results.append(bridge.submit({'chart':'charts','action':'current'})))
+            th.start()
+            for _ in range(100):
+                if bridge.state()['request']['stage']=='queued': break
+                time.sleep(.01)
+            self.assertEqual(bridge.state()['request']['stage'],'queued')
+            cmd=bridge.poll({'state':{'tab_ready':True,'extension_version':'1.2.2'}})['command']
+            self.assertEqual(cmd['action'],'current')
+            self.assertEqual(bridge.state()['request']['stage'],'executing')
+            self.assertIsNone(bridge.poll({'state':{'tab_ready':True}})['command'])
+            self.assertTrue(bridge.complete({'id':cmd['id'],'result':{'ok':True,'message':'연결'}})['accepted'])
+            th.join(2)
+            self.assertFalse(th.is_alive())
+            self.assertEqual(results[0]['status'],'connected')
+            self.assertEqual(bridge.state()['request']['stage'],'idle')
+            bridge.close()
     def test_catalog(self):
         rows=[{'href':'/watch?v=abcdefghijk','title':'곡','cover':'https://i.ytimg.com/a.jpg'},{'href':'/watch?v=abcdefghijk','title':'중복'},{'href':'/playlist?list=PLtest','title':'목록'},{'href':'https://example.com','title':'잘못된 주소'}]
         songs=normalize_rows(rows)

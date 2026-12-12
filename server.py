@@ -143,6 +143,7 @@ class App:
             self.stop.wait(1)
     def state(self):
         with self.media_lock: m=self.media_state.copy()
+        m.update(self.music.state())
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
         for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
