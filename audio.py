@@ -1,5 +1,6 @@
 import asyncio, math, threading, time
 import numpy as np
+from rhythm import OnsetDetector, HOP as ONSET_HOP
 
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
 FFT_SIZE=4096
@@ -21,6 +22,7 @@ def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
 class Spectrum:
     def __init__(self, beat=None):
         self.beat=beat
+        self.onset=OnsetDetector()
         self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
         self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
         self.stop=threading.Event(); self.peak=np.full(10,.001); self.detail_peak=np.full(DISPLAY_BANDS,.001)
@@ -71,23 +73,28 @@ class Spectrum:
             try:
                 import pyaudiowpatch as p
                 with p.PyAudio() as audio:
-                    d=audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=FFT_HOP
+                    d=audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=ONSET_HOP
                     with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
                         with self.lock:self.device=d['name'];self.error=''
                         if self.beat is not None:
                             try:self.beat.report_capture(stream.get_input_latency())
                             except (OSError,AttributeError,ValueError):pass
-                        samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0
+                        samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0;since_fft=0
+                        self.onset.reset(rate)
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
-                            if self.beat is not None:self.beat.push(s,rate)
+                            at=time.monotonic()
+                            alignment=self.beat.push(s,rate,at) if self.beat is not None else None
+                            self.onset.feed(s,rate,at,alignment,getattr(self.beat,'memory',None))
                             k=len(s)
                             if not k:continue
                             if k>=FFT_SIZE:samples[:]=s[-FFT_SIZE:]
                             else:samples[:-k]=samples[k:];samples[-k:]=s
                             filled=min(FFT_SIZE,filled+k)
-                            if filled<FFT_SIZE:continue
+                            since_fft+=k
+                            if filled<FFT_SIZE or since_fft<FFT_HOP:continue
+                            since_fft=0
                             levels,detail=self.analyze_bands(samples,rate)
                             with self.lock:
                                 self.levels=[max(a,b*(.62**(FFT_HOP/FFT_SIZE))) if a else 0. for a,b in zip(levels,self.levels)]
@@ -95,6 +102,7 @@ class Spectrum:
                                 self.updated=time.monotonic()
             except Exception as e:
                 if self.beat is not None:self.beat.invalidate()
+                self.onset.reset()
                 with self.lock:self.error=str(e)[:160];self.levels=[0.]*10;self.detail=[0.]*DISPLAY_BANDS;self.updated=0
                 self.stop.wait(3)
 

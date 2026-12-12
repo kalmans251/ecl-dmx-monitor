@@ -215,6 +215,7 @@ class BeatTracker:
             while len(self.parts)>1 and self.size-len(self.parts[0])>=3*rate:
                 self.size-=len(self.parts.popleft())
         if self.memory is not None:self.memory.audio(x,rate,generation,start)
+        return generation,start
     def snapshot(self):
         with self.lock:
             now=time.monotonic()
