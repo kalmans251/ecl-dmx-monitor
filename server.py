@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
+from sleep_player import SleepPlayer
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -117,8 +118,8 @@ class Engine(Show):
             self.sock.close()
 
 class Camera:
-    def __init__(self,url):
-        self.url=url; self.lock=threading.Lock(); self.jpeg=None; self.updated=0.; self.width=0; self.height=0; self.fps=0.; self.error='CCTV 비밀번호 설정 필요: python server.py --camera-setup' if not url else '연결 대기'; self.stop=threading.Event()
+    def __init__(self,url,fps=20):
+        self.capture_fps=max(5,min(30,int(fps)));self.url=url; self.lock=threading.Lock(); self.jpeg=None; self.updated=0.; self.width=0; self.height=0; self.fps=0.; self.error='CCTV 비밀번호 설정 필요: python server.py --camera-setup' if not url else '연결 대기'; self.stop=threading.Event()
     def status(self):
         with self.lock: return {'fresh':time.monotonic()-self.updated<3,'error':self.error,'width':self.width,'height':self.height,'fps':round(self.fps,1)}
     def run(self):
@@ -136,7 +137,7 @@ class Camera:
                     if not ok: raise RuntimeError('영상 수신 중단')
                     now=time.monotonic()
                     if now<next_frame: continue
-                    next_frame=now+.1
+                    next_frame=now+1/self.capture_fps
                     h,w=frame.shape[:2]
                     if w>1280: frame=cv2.resize(frame,(1280,round(h*1280/w)))
                     ok,jpg=cv2.imencode('.jpg',frame,[cv2.IMWRITE_JPEG_QUALITY,75])
@@ -154,9 +155,9 @@ class Camera:
 class App:
     def __init__(self,cfg):
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
-        self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'])
+        self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}))
-        self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput()
+        self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput();self.player=SleepPlayer(bool(cfg.get('sleep_pause_melon',True)))
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
         self.operation_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
     def run_operation(self):
@@ -172,11 +173,13 @@ class App:
             while not self.stop.is_set():
                 op=self.operation.tick(self.detector.state())
                 with self.output_lock:
-                    out=self.output.update(op['mute_requested'],op['fade_out'],op['fade_in'])
+                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep')
+                    out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'])
+                    out['player']=self.player.state()
                     self.output_state=out
                 # Keep the selected light mode until fade-out is finished.
                 # An audio failure must not prevent a requested blackout.
-                self.engine.set_sleep(op['blackout_requested'] and (not op['mute_requested'] or out['phase'] in ('sleep','error')))
+                self.engine.set_sleep((op['blackout_requested'] and (not op['mute_requested'] or out['phase'] in ('sleep','error'))) or (hold and op['blackout_sleep']))
                 self.stop.wait(.05)
         finally:
             try:self.output.restore()

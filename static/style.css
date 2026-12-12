@@ -22,3 +22,5 @@ footer{margin-top:12px;display:flex;gap:15px;align-items:center;color:#9aa7b4;fo
 canvas.spectrum{display:block;width:100%;height:clamp(105px,13vh,160px);padding:0;background:#10171f;border-radius:3px}
 
 .person-overlay{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:11px;color:var(--sub)}.person-overlay .switch{width:34px;height:20px}.person-overlay .switch:before{width:14px;height:14px}.person-overlay .switch:checked:before{transform:translateX(14px)}#personFps{font-variant-numeric:tabular-nums}
+
+.person-count{display:flex;align-items:baseline;gap:5px;color:var(--sub);font-size:11px}.person-count strong{margin-left:auto;font-size:24px;color:var(--green);font-variant-numeric:tabular-nums}#playerStatus{overflow-wrap:anywhere;color:var(--sub)}

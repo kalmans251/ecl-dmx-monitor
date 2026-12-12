@@ -51,31 +51,47 @@ def clip_box(x,y,w,h,width,height):
 
 class YoloPerson:
     method="YOLOX-s / OpenCV DNN"
-    def __init__(self,cv,np,path,confidence):
+    def __init__(self,cv,np,path,confidence,device='auto',gpu_index=0):
         self.cv=cv;self.np=np;self.confidence=confidence
         # Python handles Unicode Windows paths; OpenCV's narrow filename
         # reader may fail even though the file exists and its hash is correct.
         data=Path(path).read_bytes()
         if hashlib.sha256(data).hexdigest()!=MODEL_SHA256:raise RuntimeError("YOLOX 모델 SHA256 불일치")
-        self.session=None
-        self.net=None
+        self.session=None;self.net=None;self.provider="CPU";self.warning=""
+        if device not in ("auto","gpu","cpu"):raise ValueError("person_device auto/gpu/cpu")
+        errors=[]
         try:
+            import onnxruntime as ort
+            available=ort.get_available_providers()
+            candidates=[p for p in ("DmlExecutionProvider","CUDAExecutionProvider") if p in available] if device!="cpu" else []
+            if device!="gpu":candidates.append("CPUExecutionProvider")
+            for provider in candidates:
+                try:
+                    options=ort.SessionOptions()
+                    options.intra_op_num_threads=2;options.inter_op_num_threads=1
+                    options.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+                    if provider=="DmlExecutionProvider":options.enable_mem_pattern=False
+                    providers=[(provider,{"device_id":str(gpu_index)}),"CPUExecutionProvider"] if provider!="CPUExecutionProvider" else [provider]
+                    session=ort.InferenceSession(data,sess_options=options,providers=providers)
+                    if session.get_providers()[0]!=provider:raise RuntimeError("provider fallback")
+                    name=session.get_inputs()[0].name
+                    raw=session.run(None,{name:np.zeros((1,3,640,640),dtype=np.float32)})[0]
+                    if raw.shape!=(1,8400,85) or not np.isfinite(raw).all():raise RuntimeError("invalid model output")
+                    self.session=session;self.input_name=name;self.provider=provider
+                    self.method="YOLOX-s / "+("DirectML GPU" if provider.startswith("Dml") else "CUDA GPU" if provider.startswith("CUDA") else "ONNX CPU")
+                    break
+                except Exception as e:
+                    errors.append(provider+": "+str(e)[:160])
+                    print("[Person detection]",errors[-1],flush=True)
+        except Exception as e:errors.append(str(e)[:160])
+        if self.session is None:
+            if device=="gpu":raise RuntimeError("GPU YOLOX unavailable: "+"; ".join(errors))
             self.net=cv.dnn.readNetFromONNX(np.frombuffer(data,dtype=np.uint8))
             self.net.setPreferableBackend(cv.dnn.DNN_BACKEND_OPENCV)
             self.net.setPreferableTarget(cv.dnn.DNN_TARGET_CPU)
-            self.method="YOLOX-s / OpenCV DNN (memory)"
-        except Exception as cv_error:
-            print("[Person detection] OpenCV ONNX load:",cv_error,flush=True)
-            try:
-                import onnxruntime as ort
-                options=ort.SessionOptions()
-                options.intra_op_num_threads=2
-                options.inter_op_num_threads=1
-                self.session=ort.InferenceSession(data,sess_options=options,providers=["CPUExecutionProvider"])
-                self.input_name=self.session.get_inputs()[0].name
-                self.method="YOLOX-s / ONNX Runtime"
-            except Exception as ort_error:
-                raise RuntimeError("OpenCV ONNX 로딩 실패; ONNX Runtime: "+str(ort_error)) from cv_error
+            self.method="YOLOX-s / OpenCV CPU"
+        self.gpu=self.provider in ("DmlExecutionProvider","CUDAExecutionProvider")
+        if device!="cpu" and not self.gpu:self.warning="GPU 미사용 · CPU 대체 (DirectML 설치 확인)"
         grids=[];strides=[]
         for stride in (8,16,32):
             v,u=np.mgrid[:640//stride,:640//stride]
@@ -154,6 +170,9 @@ class PersonDetector:
         cfg=cfg or {};self.camera=camera;self.stop=threading.Event();self.lock=threading.Lock()
         self.backend=str(cfg.get("person_detector","auto")).lower()
         if self.backend not in ("auto","hog","yolox"):raise ValueError("person_detector: auto/hog/yolox")
+        self.device=str(cfg.get("person_device","auto")).lower();self.gpu_index=int(cfg.get("person_gpu_index",0))
+        self.target_fps=int(cfg.get("person_gpu_fps",20))
+        if self.device not in ("auto","gpu","cpu") or not 1<=self.target_fps<=30 or self.gpu_index<0:raise ValueError("사람 검출 장치/FPS 설정 오류")
         self.confidence=float(cfg.get("person_confidence",.45))
         if not math.isfinite(self.confidence) or not .2<=self.confidence<=.9:raise ValueError("person_confidence .2~.9")
         self.result={"count":None,"updated":0.,"error":"사람 감지 초기화 중","method":"초기화","boxes":[]}
@@ -180,22 +199,27 @@ class PersonDetector:
             warning=""
             if use_yolo:
                 try:
-                    model=YoloPerson(cv,np,MODEL,self.confidence)
+                    model=YoloPerson(cv,np,MODEL,self.confidence,self.device,self.gpu_index)
                     # Verify that forward and decoder actually run before claiming ready.
                     model.detect(np.zeros((640,640,3),dtype=np.uint8))
                 except Exception as e:
                     print("[Person detection] YOLOX initialization/inference:",repr(e),flush=True)
-                    if self.backend=="yolox":raise
+                    if self.backend=="yolox" or self.device=="gpu":raise
                     warning="YOLOX 초기화 실패 · HOG 대체 동작 (콘솔 확인)"
                     model=HogPerson(cv,np);use_yolo=False
-            else:model=HogPerson(cv,np)
-            with self.lock:self.result.update(method=model.method,model_ready=True,warning=warning)
+            else:
+                if self.device=="gpu":raise RuntimeError("GPU requires YOLOX model; run --download")
+                model=HogPerson(cv,np)
+            gpu=bool(getattr(model,"gpu",False))
+            warning=warning or getattr(model,"warning","")
+            if not use_yolo and not warning:warning="YOLOX 모델 미설치 · HOG CPU" if self.backend=="auto" else ""
+            with self.lock:self.result.update(method=model.method,model_ready=True,warning=warning,device="GPU" if gpu else "CPU",provider=getattr(model,"provider","CPU"))
             print("[Person detection]",model.method,warning,flush=True)
         except Exception as e:
             print("[Person detection] initialization error:",repr(e),flush=True)
             self.error("감지 초기화 실패: "+str(e)[:400]);return
         previous=0.;last_done=0.
-        interval=.35 if use_yolo else .65
+        interval=1/self.target_fps if gpu else .35 if use_yolo else .65
         while not self.stop.is_set():
             started=time.monotonic()
             try:
@@ -227,17 +251,17 @@ class PersonDetector:
                         self.result.update(count=len(boxes),boxes=boxes,updated=stamp,error="",infer_ms=round((done-begin)*1000),fps=fps)
             except Exception as e:self.error("사람 감지 오류: "+str(e)[:100])
             # Yield CPU between inference calls, even after a slow inference.
-            self.stop.wait(max(.15,interval-(time.monotonic()-started)))
+            self.stop.wait(max(.005 if gpu else .10,interval-(time.monotonic()-started)))
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--download",action="store_true");p.add_argument("--check",action="store_true");args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--download",action="store_true");p.add_argument("--check",action="store_true");p.add_argument("--device",choices=("auto","gpu","cpu"),default="auto");p.add_argument("--gpu-index",type=int,default=0);args=p.parse_args()
     if args.download:download_model()
     if args.check:
         import cv2 as cv
         import numpy as np
         print("OpenCV:",cv.__version__,"Model:",MODEL,flush=True)
         print("SHA256:",sha256(MODEL),flush=True)
-        model=YoloPerson(cv,np,MODEL,.45)
+        model=YoloPerson(cv,np,MODEL,.45,args.device,args.gpu_index)
         started=time.monotonic()
         result=model.detect(np.zeros((640,640,3),dtype=np.uint8))
         print("YOLOX inference OK:",model.method,"blank-frame detections:",len(result),"ms:",round((time.monotonic()-started)*1000),flush=True)

@@ -32,5 +32,10 @@
     "fade_in": 3
   },
   "person_detector": "auto",
-  "person_confidence": 0.45
+  "person_confidence": 0.45,
+  "person_device": "auto",
+  "person_gpu_index": 0,
+  "person_gpu_fps": 20,
+  "camera_capture_fps": 20,
+  "sleep_pause_melon": true
 }
