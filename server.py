@@ -10,13 +10,14 @@ from music_learning import MusicMemory
 from rhythm import RHYTHM_NAMES,rhythm_color,classify_phase
 from groove import NAMES as GROOVE_NAMES,GROOVE_MODES,groove_color,classify_attack
 from rhythm_clock import RhythmClock,MODE as HUMAN_MODE,NAME as HUMAN_NAME,human_color
+from eq_groove import MODE as EQ_GROOVE,LEGACY as EQ_LEGACY,eq_pulse,eq207_color,confirmed_age_at
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',107:'가로 EQ (좌→우)',199:'음악 자동 쇼'}
-MODES={**NAMES,**EQ_NAMES,**AI_NAMES,**RHYTHM_NAMES,**GROOVE_NAMES,HUMAN_MODE:HUMAN_NAME}
-FAST_MODES=GROOVE_MODES|{HUMAN_MODE}
+MODES={**NAMES,**EQ_NAMES,**AI_NAMES,**RHYTHM_NAMES,**GROOVE_NAMES,HUMAN_MODE:HUMAN_NAME,EQ_GROOVE:'AI 하이브리드 EQ · 정밀 리듬',EQ_LEGACY:'AI 하이브리드 EQ · 기존 207'}
+FAST_MODES=GROOVE_MODES|{HUMAN_MODE,EQ_GROOVE}
 
 def eq_color(mode,x,y,t,bands):
     if max(bands)<.04: return BLACK
@@ -39,6 +40,7 @@ class Engine(Show):
     def __init__(self,cfg,audio):
         super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.output_enabled=True; self.frame_seq=0; self.live_cv=threading.Condition(); self.live_snapshot=None
         self.clock=RhythmClock();self.history=deque(maxlen=160);self.clock_state={'locked':False}
+        self.confirmed_beats=deque(maxlen=32);self.confirmed_age=None;self.eq_last_pulse=0.;self.route_identity=None
         self.output_lead_ms=int(cfg.get('buffer_led_lead_ms',20))
         if not 0<=self.output_lead_ms<=80:raise ValueError('buffer_led_lead_ms 0~80')
         self.groove_fps=int(cfg.get('groove_dmx_fps',40))
@@ -52,6 +54,14 @@ class Engine(Show):
         onset=self.audio.onset.get(now);fast=self.audio.groove.get(now)
         level=max(bands,default=0.)
         self.clock.observe(beat,now,level>=.04)
+        route=self.audio.route
+        identity=(id(route),route.underruns,route.overruns) if route is not None else None
+        if identity!=self.route_identity:
+            self.history.clear();self.confirmed_beats.clear();self.route_identity=identity
+        confirmed=beat.get('confirmed_age_ms')
+        if beat.get('fresh') and confirmed is not None and 0<=confirmed<=700:
+            stamp=now-confirmed/1000
+            if not self.confirmed_beats or stamp-self.confirmed_beats[-1]>.18:self.confirmed_beats.append(stamp)
         sample=(now,bands,beat,onset,fast)
         if self.audio.buffered:
             self.history.append(sample)
@@ -67,9 +77,14 @@ class Engine(Show):
         else:target=now
         stamp,bands,beat,onset,fast=sample
         self.clock_state=self.clock.sample(target,max(bands,default=0.)>=.04)
+        # Correct the age of the historical snapshots to the selected audio time.
+        dt=max(0.,target-stamp)
+        if dt and fast.get('fresh'):
+            fast={**fast,'ages':[None if v is None else v+dt for v in fast['ages']]}
+        self.confirmed_age=confirmed_age_at(self.confirmed_beats,target) if self.audio.buffered else None
         return bands,beat,onset,fast,self.clock_state
     def frame(self,mode,t,brightness,order,flip,context=None):
-        if mode not in EQ_NAMES and mode not in AI_NAMES and mode not in RHYTHM_NAMES and mode not in FAST_MODES:return super().frame(mode,t,brightness,order,flip)
+        if mode not in EQ_NAMES and mode not in AI_NAMES and mode not in RHYTHM_NAMES and mode not in FAST_MODES and mode!=EQ_LEGACY:return super().frame(mode,t,brightness,order,flip)
         if context is None:context=self.sample_context()
         if context is None:return bytes(512)
         bands,beat,onset,fast,clock=context
@@ -79,9 +94,18 @@ class Engine(Show):
         # Freeze the envelope for the entire DMX frame so every lit pixel
         # pulses together. FFT still decides which pixels are lit and their hue.
         pulse=hybrid_brightness(beat) if hybrid is not None else 1.
+        # In buffered mode use the confirmed source-time beat, not an older
+        # snapshot's forecast (which would otherwise add a second accent).
+        eqbeat=beat if not self.audio.buffered else {}
+        eqpulse=eq_pulse(eqbeat,fast,clock,self.confirmed_age) if active==EQ_GROOVE and mode==EQ_GROOVE else 0.
+        self.eq_last_pulse=eqpulse
         for x,base in enumerate(LINE_ADDR):
             for y in range(ROWS):
-                if active==HUMAN_MODE:
+                if active==EQ_GROOVE and mode==EQ_GROOVE:
+                    c=eq207_color(x,y,bands,eqpulse)
+                elif active==EQ_LEGACY:
+                    c=beat_color(207,x,y,beat,bands)
+                elif active==HUMAN_MODE:
                     c=human_color(x,y,clock,groove_color(220,x,y,beat,fast,eq_color(101,x,y,t,bands)),max(bands))
                 elif active in GROOVE_MODES:
                     c=groove_color(active,x,y,beat,fast,eq_color(101,x,y,t,bands))
@@ -127,7 +151,7 @@ class Engine(Show):
         with self.tx_lock, self.lock:
             data=self.latest; order=self.order
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
-            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'universe':self.universe,'target_fps':self.groove_fps if self.mode in FAST_MODES else 30,'rhythm_clock':self.clock_state.copy(),'buffer_led_lead_ms':self.output_lead_ms,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
+            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'universe':self.universe,'target_fps':self.groove_fps if self.mode in FAST_MODES else 30,'rhythm_clock':self.clock_state.copy(),'eq207_pulse':round(self.eq_last_pulse,3) if self.mode==EQ_GROOVE and self.output_enabled and not self.sleep_blackout and not self.error else 0.,'buffer_led_lead_ms':self.output_lead_ms,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
         if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict','beat_auto_sync','output_enabled','onset_sensitivity','buffer_led_lead_ms'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3),'onset_sensitivity':(.5,2)}
