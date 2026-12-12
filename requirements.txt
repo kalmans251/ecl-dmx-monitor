@@ -6,3 +6,5 @@ winrt-Windows.Foundation; sys_platform == 'win32'
 pycaw; sys_platform == 'win32'
 
 winrt-Windows.Media; sys_platform == 'win32'
+
+pywinauto>=0.6.9; sys_platform == 'win32'

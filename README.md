@@ -23,16 +23,17 @@ Copy-Item config.example.json config.json
 
 OpenCV/FFmpeg가 RTSP를 받아 JPEG로 변환하고 브라우저가 최신 영상만 읽는다. 약 8~10 FPS, 최대 가로 1280px. 연결에 실패하면 카메라의 RTSP 포트와 실제 카메라 계정을 확인한다. 영상은 녹화하지 않는다.
 
-## 음악 (멜론 Windows PC 플레이어 · UI Automation 검증)
+## 음악 (멜론 Windows PC 플레이어 · Python UI Automation)
 
-GSMTC가 현장 PC에서 9초 시간 초과되어 기본 음악 제어 경로를 Windows UI Automation으로 변경했다. 멜론 PC 플레이어에서 로그인하고 TOP100을 재생한 상태에서 실행한다.
+GSMTC가 현장 PC에서 시간 초과되고 기존 PowerShell UIA 진단이 JSON을 반환하지 않아 기본 경로를 Python pywinauto UI Automation으로 변경했다. PowerShell 실행 정책을 변경하지 않는다. 멜론을 로그인하고 TOP100을 재생한 상태에서 실행한다.
 
 ```powershell
-python melon_desktop.py
+python -m pip install -r requirements.txt
+python -u melon_desktop.py
 python server.py
 ```
 
-진단은 Melon Player.exe의 유일한 메인 창, 곡 제목, 접근성 버튼(이름/ID/도움말/Invoke 가능)을 조회한다. 실제로 식별된 이름이 정확히 일치하고 활성화된 버튼이 유일할 경우에만 InvokePattern으로 제어한다. 화면 좌표 클릭, 키보드 전역 입력, GSMTC 자동 재시도는 하지 않는다. 재생 상태는 단독으로 표시되는 재생/일시정지 버튼을 근거로 추정하며 실제 동작은 현장 검증해야 한다. 셔플/반복/탐색은 아직 지원하지 않는다. UIA가 응답하지 않으면 8초 후 창 제목 조회만 수행한다. PowerShell 실행 정책에 의해 스크립트가 차단되는 경우 보안 정책을 우회하지 않고 오류를 표시한다. 자동 운용은 아직 비활성이다. 상업용 공연 및 분석 이용권은 별도 확인한다.
+진단은 유일한 표시된 Melon Player.exe 창과 접근성 버튼 이름/ID/Invoke 지원을 조회한다. 멜론 창 하위의 Melon Player.exe 프로세스 소속 버튼만 사용한다. 유일한 활성 버튼에만 Invoke를 실행한다. 실제 재생은 현장 검증 필요. 재생 상태는 단독 재생/일시정지 버튼으로 추정하며 자동 운용은 아직 비활성이다. 셔플/반복/탐색은 아직 지원하지 않는다. UIA 조회/명령은 별도 프로세스에서 10초 제한, 오류 시 창 제목만 표시한다. 기존 PowerShell 오류 확인은 `python melon_desktop.py --legacy-check`로 stderr까지 출력한다. 상업용 재생 및 분석 권한은 별도 확인한다.
 
 ## AI 박자 추적 (선택 설치)
 

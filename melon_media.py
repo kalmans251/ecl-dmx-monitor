@@ -137,7 +137,7 @@ def desktop_check():
             title=ctypes.create_unicode_buffer(512)
             user.GetWindowTextW(hwnd,title,len(title))
             if pid.value in pids or "melon" in title.value.casefold() or "멜론" in title.value:
-                result["windows"].append({"pid":pid.value,"title":title.value,"visible":bool(user.IsWindowVisible(hwnd))})
+                result["windows"].append({"pid":pid.value,"hwnd":int(hwnd),"title":title.value,"visible":bool(user.IsWindowVisible(hwnd))})
             return True
         user.EnumWindows(visit,0)
     except Exception as e: result["window_error"]=str(e)
