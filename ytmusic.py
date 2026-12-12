@@ -99,6 +99,7 @@ def clean_state(data):
     for k in ("title","artist","album","error"):
         v=data.get(k)
         if isinstance(v,str): out[k]=v[:200]
+    out["tab_ready"]=data.get("tab_ready") is True or ("tab_ready" not in data and not out.get("error"))
     out["state"]=data.get("state") if data.get("state") in ("PLAYING","PAUSED","BUFFERING","AD","UNKNOWN") else "UNKNOWN"
     for k in ("position","duration"):
         v=data.get(k)
@@ -141,7 +142,10 @@ class YouTubeMusic:
         with self.lock:
             p=self.pending
             if not p or not p["sent"] or p["id"]!=data["id"] or p["event"].is_set() or time.monotonic()>=p["deadline"]: return {"accepted":False}
-            p["result"]=data["result"]; p["event"].set()
+            result=data["result"]
+            if isinstance(result.get("state"),dict):
+                self.snapshot=clean_state({**result["state"],"tab_ready":True}); self.last_seen=time.monotonic()
+            p["result"]=result; p["event"].set()
             return {"accepted":True}
 
     def _request(self, command):
@@ -199,8 +203,8 @@ class YouTubeMusic:
         if action not in MEDIA_ACTIONS: raise ValueError("지원하지 않는 음악 명령")
         if not self.request_lock.acquire(blocking=False): raise RuntimeError("이전 음악 명령 처리 중")
         try:
-            self._request({"action":"transport","media":action})
-            return self.state()
+            result=self._request({"action":"transport","media":action})
+            return {**self.state(),"command_message":str(result.get("message") or "플레이어 명령 요청 완료")[:200]}
         finally: self.request_lock.release()
 
     def close(self):

@@ -207,7 +207,8 @@ def handler(app):
                 elif path=='/api/media':
                     if not isinstance(p,dict) or set(p)!={'action'} or p['action'] not in ('play','pause','next','previous','shuffle_on','shuffle_off','repeat_all','repeat_off'): raise ValueError('미디어 명령 오류')
                     state=app.music.transport(p['action'])
-                    with app.media_lock: app.media_state=state
+                    with app.media_lock: app.media_state={**state,**({'volume':app.media_state['volume']} if 'volume' in app.media_state else {})}
+                    return self.reply(200,{'ok':True,'message':state.get('command_message','플레이어 명령 요청 완료')})
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
                     volume(p['value'])

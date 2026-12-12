@@ -1,7 +1,8 @@
 'use strict';
 const BASE='https://music.youtube.com';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let running=false;
+let running=false,lastOpen=0;
+const TOKEN=/^[A-Za-z0-9_-]{43}$/;
 function isMusic(url){try{return new URL(url).origin===BASE}catch(e){return false}}
 function check(cmd){if(!cmd||!Number.isFinite(cmd.expires)||Date.now()/1000>=cmd.expires)throw Error('명령 만료')}
 function safeURL(url,action){
@@ -15,12 +16,22 @@ async function bridge(cfg,path,body){
  const r=await fetch('http://127.0.0.1:'+cfg.port+'/api/music-bridge/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Music-Bridge':cfg.token},body:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(5000)});
  if(!r.ok)throw Error('서버 연결 '+r.status);return r.json();
 }
+async function sendMusic(id,msg){
+ const tab=await chrome.tabs.get(id);
+ if(!isMusic(tab.url))throw Error('YouTube Music 탭 아님');
+ try{return await chrome.tabs.sendMessage(id,msg)}
+ catch(e){
+   // After an unpacked extension reload, existing tabs may need reinjection.
+   await chrome.scripting.executeScript({target:{tabId:id},files:['content.js']});
+   return chrome.tabs.sendMessage(id,msg);
+ }
+}
 async function tabState(id){
  if(!Number.isInteger(id))return {error:'YouTube Music 탭을 연결하세요'};
  try{
    const tab=await chrome.tabs.get(id);
    if(!isMusic(tab.url))return {error:'연결된 탭이 YouTube Music이 아닙니다'};
-   const r=await chrome.tabs.sendMessage(id,{type:'state'});
+   const r=await sendMusic(id,{type:'state'});
    return r?.state||{error:'음악 탭 상태 확인 불가'};
  }catch(e){return {error:'음악 탭을 열거나 확장 팝업에서 다시 연결하세요'}}
 }
@@ -36,7 +47,7 @@ async function navigate(id,url,cmd){
      else{
        const u=new URL(t.url),match=u.pathname===dest.pathname&&['v','list','q'].every(k=>!dest.searchParams.has(k)||dest.searchParams.get(k)===u.searchParams.get(k));
        if(t.status==='complete'&&match){
-         const r=await chrome.tabs.sendMessage(id,{type:'state'});
+         const r=await sendMusic(id,{type:'state'});
          if(r?.ok&&isMusic(r.url))return;
        }
      }
@@ -48,7 +59,7 @@ async function navigate(id,url,cmd){
 async function browseTab(cfg,url,cmd){
  let id=cfg.browse;
  if(Number.isInteger(id)&&id!==cfg.player){try{if(!isMusic((await chrome.tabs.get(id)).url))id=null}catch(e){id=null}}else id=null;
- if(!id){check(cmd);const t=await chrome.tabs.create({url,active:false});id=t.id;await chrome.storage.local.set({browse:id});for(let i=0;i<40;i++){check(cmd);try{const loaded=await chrome.tabs.get(id);if(isMusic(loaded.url)&&loaded.status==='complete'){const r=await chrome.tabs.sendMessage(id,{type:'state'});if(r?.ok&&isMusic(r.url))return id}}catch(e){}await sleep(250)}throw Error('목록 탭 로딩 실패: 로그인 또는 네트워크 상태 확인')}
+ if(!id){check(cmd);const t=await chrome.tabs.create({url,active:false});id=t.id;await chrome.storage.local.set({browse:id});for(let i=0;i<40;i++){check(cmd);try{const loaded=await chrome.tabs.get(id);if(isMusic(loaded.url)&&loaded.status==='complete'){const r=await sendMusic(id,{type:'state'});if(r?.ok&&isMusic(r.url))return id}}catch(e){}await sleep(250)}throw Error('목록 탭 로딩 실패: 로그인 또는 네트워크 상태 확인')}
  await navigate(id,url,cmd);return id;
 }
 async function execute(cfg,cmd){
@@ -57,28 +68,51 @@ async function execute(cfg,cmd){
    const valid=['play','pause','next','previous','shuffle_on','shuffle_off','repeat_all','repeat_off'];
    if(!valid.includes(cmd.media))throw Error('지원하지 않는 명령');
    const t=await chrome.tabs.get(cfg.player);if(!isMusic(t.url))throw Error('음악 탭 다시 연결 필요');
-   return chrome.tabs.sendMessage(cfg.player,{type:'execute',action:'transport',media:cmd.media,expires:cmd.expires});
+   return sendMusic(cfg.player,{type:'execute',action:'transport',media:cmd.media,expires:cmd.expires});
  }
  const url=safeURL(cmd.url,cmd.action);
  if(cmd.action==='open'){
    const id=await browseTab(cfg,url,cmd);check(cmd);await chrome.tabs.update(id,{active:true});return {ok:true};
  }
  if(cmd.action==='list'){
-   const id=await browseTab(cfg,url,cmd);check(cmd);return chrome.tabs.sendMessage(id,{type:'execute',action:'list',expires:cmd.expires});
+   const id=await browseTab(cfg,url,cmd);check(cmd);return sendMusic(id,{type:'execute',action:'list',expires:cmd.expires});
  }
  if(!['track','all','shuffle'].includes(cmd.action))throw Error('지원하지 않는 명령');
  await navigate(cfg.player,url,cmd);check(cmd);
- return chrome.tabs.sendMessage(cfg.player,{type:'execute',action:cmd.action,expires:cmd.expires});
+ return sendMusic(cfg.player,{type:'execute',action:cmd.action,expires:cmd.expires});
 }
-async function pump(){
+async function resolvePlayer(cfg,allowOpen){
+ // Never pick the catalog tab as the audio player.
+ if(Number.isInteger(cfg.player)&&cfg.player!==cfg.browse){
+   try{const t=await chrome.tabs.get(cfg.player);if(isMusic(t.url))return cfg.player;
+     // Do not create repeated tabs while the user is completing sign-in.
+     if(!allowOpen||Date.now()-lastOpen<30000)return null;
+   }catch(e){}
+ }
+ const tabs=(await chrome.tabs.query({url:BASE+'/*'})).filter(t=>t.id!==cfg.browse);
+ const audible=tabs.filter(t=>t.audible);
+ if(audible.length===1)return audible[0].id;
+ if(tabs.length===1)return tabs[0].id;
+ if(tabs.length>1)return null; // do not accidentally control another user's tab
+ if(!allowOpen||Date.now()-lastOpen<30000)return null;
+ // Verify the saved local credential before opening a tab.
+ await bridge(cfg,'complete',{id:'reconnect-check',result:{}});
+ lastOpen=Date.now();
+ const t=await chrome.tabs.create({url:BASE+'/',active:false});
+ return t.id;
+}
+async function pump(allowOpen=false){
  if(running)return;running=true;
  try{
    const cfg=await chrome.storage.local.get(['port','token','player','browse']);
-   if(!cfg.token||!Number.isInteger(cfg.player))return;
-   const r=await bridge(cfg,'poll',{state:await tabState(cfg.player)});
+   if(!TOKEN.test(cfg.token||'')||!Number.isInteger(cfg.port))return;
+   const player=await resolvePlayer(cfg,allowOpen);
+   if(player!==cfg.player){cfg.player=player;await chrome.storage.local.set({player});}
+   const snapshot=await tabState(player);
+   const r=await bridge(cfg,'poll',{state:{...snapshot,tab_ready:!snapshot.error}});
    if(!r.command)return;
    let result;
-   try{result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
+   try{if(!Number.isInteger(cfg.player))throw Error('음악 탭 자동 연결 대기 또는 여러 탭 존재: 확장 팝업에서 재생 탭 지정');result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
    catch(e){result={ok:false,error:String(e.message||e).slice(0,200)}}
    // Never retry playback commands. A late completion can be rejected by server.
    await bridge(cfg,'complete',{id:r.command.id,result});
@@ -88,7 +122,14 @@ async function pump(){
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  if(sender.id!==chrome.runtime.id)return;
  if(msg.type==='tick'&&sender.tab&&isMusic(sender.tab.url)){
-   chrome.storage.local.get(['player']).then(c=>{if(sender.tab.id===c.player)pump()});return
+   chrome.storage.local.get(['player','browse']).then(c=>{if(sender.tab.id===c.player||!Number.isInteger(c.player)&&sender.tab.id!==c.browse)pump()});return
+ }
+ if(msg.type==='dashboard-tick'&&sender.tab){
+   let u;try{u=new URL(sender.url)}catch(e){return}
+   if(!['127.0.0.1','localhost'].includes(u.hostname)||u.protocol!=='http:'||u.pathname!=='/')return;
+   chrome.storage.local.get(['port','token']).then(c=>{
+     if(TOKEN.test(c.token||'')&&Number(u.port||80)===c.port)pump(true)
+   });return
  }
  if(sender.tab||!sender.url?.startsWith(chrome.runtime.getURL('popup.html')))return;
  if(msg.type==='pair'){
@@ -108,6 +149,11 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  }
 });
 chrome.alarms.onAlarm.addListener(a=>{if(a.name==='ecl-heartbeat')pump()});
+chrome.tabs.onRemoved.addListener(id=>{chrome.storage.local.get(['player','browse']).then(async c=>{
+ if(id===c.player){await chrome.storage.local.set({player:null});pump()}
+ if(id===c.browse)await chrome.storage.local.set({browse:null});
+})});
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.status==='complete'&&isMusic(tab.url))pump()});
 chrome.runtime.onInstalled.addListener(()=>chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5}));
 chrome.runtime.onStartup.addListener(()=>chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5}));
 chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5});
