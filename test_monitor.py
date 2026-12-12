@@ -3,9 +3,9 @@ from pathlib import Path
 import numpy as np
 from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
-from server import Engine,EQ_NAMES
+from server import Engine,EQ_NAMES,eq_color
 from camera_config import camera_url
-from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode, stable_period, render_timing
+from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode, stable_period, render_timing, auto_lead_ms, phase_correct, scheduled_timing
 from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link, clean_state, YouTubeMusic
 class Test(unittest.TestCase):
     def setUp(self):
@@ -66,6 +66,29 @@ class Test(unittest.TestCase):
         self.assertEqual(tracker.get()['lead_ms'],80)
         self.assertFalse(tracker.get()['predict_enabled'])
         self.assertFalse(tracker.get()['fresh'])
+    def test_auto_timing_and_new_modes(self):
+        self.assertEqual(auto_lead_ms(40,10,20),50)
+        self.assertEqual(auto_lead_ms(40,100,20),80)
+        phase,ok=phase_correct(10.52,10.5,.5)
+        self.assertTrue(ok); self.assertAlmostEqual(phase,10.513)
+        self.assertEqual(phase_correct(10.8,10.5,.5),(10.8,False))
+        self.assertEqual(scheduled_timing(4,10.,10.45,10.45),(5,0.,True))
+        self.assertEqual(scheduled_timing(4,10.,10.45,11.5)[0],5)
+        tracker=BeatTracker()
+        tracker.report_capture(.01); tracker.timing_settings(80,True,False)
+        self.assertEqual(tracker.get()['effective_lead_ms'],80)
+        tracker.timing_settings(auto=True)
+        self.assertEqual(tracker.get()['effective_lead_ms'],47)
+        s={'fresh':True,'count':1,'bars':1,'age_ms':0}
+        for x in range(10):
+            for y in range(5):
+                self.assertEqual(beat_color(208,x,y,s,[1]*10),(0.,0.,0.,1.))
+        s['age_ms']=221
+        self.assertEqual(beat_color(208,0,0,s,[1]*10),(0.,0.,0.,0.))
+        bands=[.3,.2]+[0]*8
+        self.assertTrue(all(any(eq_color(107,x,0,0,bands))==(x>=7) for x in range(10)))
+        self.assertTrue(all(not any(eq_color(107,x,1,0,bands)) for x in range(10)))
+        self.assertTrue(all(not any(eq_color(107,x,y,0,[0]*10)) for x in range(10) for y in range(5)))
     def test_neural_peak_decoding(self):
         b=np.zeros(150); d=np.zeros(150); b[141]=.92; d[141]=.8; b[149]=1
         self.assertEqual(recent_peaks(b,d,.65,1),[(142,.92,.8,True)])

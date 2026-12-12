@@ -12,8 +12,8 @@ import numpy as np
 
 MODEL="Beat This! Live"
 BLACK=(0.,0.,0.,0.)
-AI_NAMES={201:"AI 비트 스캐너",202:"AI 중앙 확장",203:"AI 수직 커튼",204:"AI 마디 컬러",205:"AI 리듬 펄스",206:"AI 지그재그",207:"AI 하이브리드 EQ",299:"AI 자동 쇼"}
-AI_AUTO=(201,202,203,204,205,206,207)
+AI_NAMES={201:"AI 비트 스캐너",202:"AI 중앙 확장",203:"AI 수직 커튼",204:"AI 마디 컬러",205:"AI 리듬 펄스",206:"AI 지그재그",207:"AI 하이브리드 EQ",208:"AI 밝기 펄스 (고정 백색)",299:"AI 자동 쇼"}
+AI_AUTO=(201,202,203,204,205,206,207,208)
 
 def auto_mode(s):
     bars=s.get("bars",0); count=s.get("count",0)
@@ -28,6 +28,9 @@ def beat_color(mode,x,y,s,bands):
     a=(1-age/.22)**.65
     n=s["count"]-1; bar=max(0,s.get("bars",0)-1)
     if mode==299: mode=auto_mode(s)
+    if mode==208:
+        # All 50 pixels, white channel only. No hue change or spatial motion.
+        return 0.,0.,0.,a
     h=(bar*.17+n*.025)%1
     if mode==201:
         p=n%18; on=x==(p if p<10 else 18-p)
@@ -129,6 +132,25 @@ def render_timing(count,confirmed_at,visual_at,period,now,lead_ms):
             return count+1,round((now-next_at)*1000,1),True
     return count,round((now-visual_at)*1000,1),False
 
+def auto_lead_ms(frame_ms=1000/30, capture_ms=0., device_ms=20.):
+    """Software estimate, not a measurement of audible sound or physical LED."""
+    frame=max(15.,min(80.,float(frame_ms)))
+    capture=max(0.,min(40.,float(capture_ms)))
+    device=max(0.,min(80.,float(device_ms)))
+    return int(round(max(0.,min(150.,frame/2+capture+device))))
+
+def phase_correct(observed, expected, period):
+    if expected is None or period is None: return observed, False
+    error=observed-expected
+    if abs(error)>max(.045,period*.12): return observed, False
+    return expected+.65*error, True
+
+def scheduled_timing(count, visual_at, next_at, now):
+    if not count or not visual_at: return count,None,False
+    if next_at is not None and now>=next_at:
+        return count+1,round((now-next_at)*1000,1),True
+    return count,round((now-visual_at)*1000,1),False
+
 class BeatTracker:
     def __init__(self,cfg=None,factory=None):
         cfg=cfg or {}
@@ -137,6 +159,12 @@ class BeatTracker:
         self.checkpoint=Path(cfg.get("beat_ai_checkpoint","models/beat_this_live.ckpt"))
         self.threads=int(cfg.get("beat_ai_threads",2)); self.threshold=float(cfg.get("beat_ai_threshold",.65))
         self.predict_enabled=bool(cfg.get("beat_ai_predict",True)); self.lead_ms=int(cfg.get("beat_ai_lead_ms",40))
+        self.auto_sync=bool(cfg.get("beat_ai_auto_sync",True))
+        self.device_delay_ms=float(cfg.get("beat_ai_device_delay_ms",20))
+        if not math.isfinite(self.device_delay_ms) or not 0<=self.device_delay_ms<=80: raise ValueError("beat_ai_device_delay_ms 0~80")
+        self.frame_ms=1000/30; self.capture_ms=0.
+        self.phase_at=0.; self.next_at=None; self.next_expected=None; self.next_period=None
+        self.scheduled_lead=None; self.phase_error_ms=None
         if not -100<=self.lead_ms<=150: raise ValueError("beat_ai_lead_ms -100~150")
         if not .5<=self.threshold<=.95: raise ValueError("beat_ai_threshold 0.5~0.95")
         self.factory=factory or NeuralModel
@@ -149,6 +177,7 @@ class BeatTracker:
         self.status="loading" if self.enabled else "disabled"; self.error=""
     def _reset(self):
         self.parts.clear(); self.size=self.total=0; self.generation+=1
+        self.phase_at=0.; self.next_at=self.next_expected=self.next_period=self.scheduled_lead=None; self.phase_error_ms=None
         self.last_loud=self.last_infer=self.last_event=0.; self.last_source=None; self.confirmed_at=0.
         self.count=self.bars=0; self.beat_in_bar=None; self.downbeat=False
         self.intervals.clear(); self.bpm=None; self.beat_probability=self.downbeat_probability=0.; self.lag_ms=None
@@ -178,17 +207,46 @@ class BeatTracker:
             n=min(len(raw)//hop,150)*hop
             if n<60*hop: return None
             return raw[-n:],self.rate,self.generation,end,self.end_at-trim/self.rate
-    def timing_settings(self,lead_ms=None,predict=None):
+    def effective_lead(self):
+        return auto_lead_ms(self.frame_ms,self.capture_ms,self.device_delay_ms) if self.auto_sync else self.lead_ms
+
+    def report_frame(self,interval):
+        if .005<=interval<=.2:
+            with self.lock: self.frame_ms=.95*self.frame_ms+.05*interval*1000
+
+    def report_capture(self,latency):
+        # PortAudio-reported input latency is a bounded proxy for the loopback
+        # path, not a calibrated speaker-to-light measurement.
+        if math.isfinite(latency) and 0<=latency<=.5:
+            with self.lock: self.capture_ms=min(40.,latency*1000)
+
+    def _schedule(self):
+        period=stable_period(self.intervals) if self.predict_enabled else None
+        if period is None or not self.phase_at:
+            self.next_at=self.next_expected=self.next_period=self.scheduled_lead=None
+            return
+        self.next_period=period
+        self.scheduled_lead=self.effective_lead()
+        self.next_expected=self.phase_at+period
+        self.next_at=self.next_expected-self.scheduled_lead/1000
+
+    def timing_settings(self,lead_ms=None,predict=None,auto=None):
         with self.lock:
             if lead_ms is not None: self.lead_ms=lead_ms
             if predict is not None: self.predict_enabled=predict
+            if auto is not None: self.auto_sync=auto
+            # Do not move an already emitted prediction to a new time.
+            if not self.predict_enabled:
+                self.next_at=self.next_expected=self.next_period=self.scheduled_lead=None
+            elif self.next_at is None or self.next_at>time.monotonic():
+                self._schedule()
 
     def get(self,now=None,visual=False):
         now=time.monotonic() if now is None else now
         with self.lock:
             fresh=self.enabled and self.status=="ready" and now-self.last_infer<.65 and now-self.end_at<.35 and now-self.last_loud<.25
-            period=stable_period(self.intervals) if self.predict_enabled and fresh else None
-            count,age,predicted=render_timing(self.count,self.confirmed_at,self.last_event,period,now,self.lead_ms) if fresh else (0,None,False)
+            next_at=self.next_at if self.predict_enabled and fresh else None
+            count,age,predicted=scheduled_timing(self.count,self.last_event,next_at,now) if fresh else (0,None,False)
             return {"model":MODEL,"device":self.device,"status":self.status,"error":self.error,"fresh":fresh,
                     "bpm":self.bpm if fresh else None,"count":count if visual else self.count if fresh else 0,"bars":self.bars if fresh else 0,
                     "beat_in_bar":self.beat_in_bar if fresh else None,"downbeat":self.downbeat if fresh and not (visual and predicted) else False,
@@ -196,7 +254,9 @@ class BeatTracker:
                     "beat_probability":round(self.beat_probability,3) if fresh else 0.,
                     "downbeat_probability":round(self.downbeat_probability,3) if fresh else 0.,
                     "infer_ms":self.infer_ms,"lag_ms":self.lag_ms,"lead_ms":self.lead_ms,"predict_enabled":self.predict_enabled,
-                    "prediction_locked":period is not None,"visual_predicted":predicted,"visual_age_ms":age,
+                    "auto_sync":self.auto_sync,"effective_lead_ms":self.scheduled_lead if next_at is not None else self.effective_lead(),
+                    "phase_error_ms":self.phase_error_ms if fresh else None,
+                    "prediction_locked":next_at is not None,"visual_predicted":predicted,"visual_age_ms":age,
                     "visual_count":count}
     def accept(self,peaks,rate,generation,end,end_at,length,now,elapsed):
         with self.lock:
@@ -210,8 +270,11 @@ class BeatTracker:
                 event_at=end_at-(end/rate-source)
                 lag=now-event_at
                 if not 0<=lag<=.30 or (self.last_source is not None and source-self.last_source<.23): continue
-                previous_period=stable_period(self.intervals) if self.predict_enabled else None
-                scheduled=self.confirmed_at+previous_period-self.lead_ms/1000 if previous_period is not None and self.confirmed_at else None
+                previous_period=self.next_period if self.predict_enabled else None
+                scheduled=self.next_at if self.predict_enabled else None
+                expected=self.next_expected if self.predict_enabled else None
+                phase,matched=phase_correct(event_at,expected,previous_period)
+                self.phase_error_ms=round((event_at-expected)*1000,1) if expected is not None else None
                 if self.last_source is not None:
                     gap=source-self.last_source
                     if .25<=gap<=1.5:
@@ -220,10 +283,13 @@ class BeatTracker:
                     else: self.intervals.clear(); self.bpm=None
                 # If the forecast matches the observed beat, keep its original
                 # pulse origin, rather than re-triggering a second late flash.
-                matched=scheduled is not None and abs(event_at-(scheduled+self.lead_ms/1000))<=max(.045,previous_period*.12)
-                self.last_source=source; self.confirmed_at=event_at
-                self.last_event=scheduled if matched else now
+                self.last_source=source; self.confirmed_at=event_at; self.phase_at=phase
+                # Keep the predicted pulse origin when confirmed. If tempo
+                # changed, do not emit a second flash within the same pulse.
+                already_lit=scheduled is not None and 0<=now-scheduled<.22
+                self.last_event=scheduled if scheduled is not None and (matched or already_lit) else now
                 self.count+=1
+                self._schedule()
                 self.beat_probability=b; self.downbeat_probability=d
                 self.downbeat=down; self.lag_ms=round(lag*1000,1)
                 if down: self.bars+=1; self.beat_in_bar=1

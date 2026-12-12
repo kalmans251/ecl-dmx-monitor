@@ -34,6 +34,9 @@ class Spectrum:
                     d = audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=1024 if self.beat is not None and self.beat.enabled else 4096
                     with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
                         with self.lock: self.device=d['name']; self.error=''
+                        if self.beat is not None:
+                            try: self.beat.report_capture(stream.get_input_latency())
+                            except (OSError,AttributeError,ValueError): pass
                         fft_parts=[]; fft_size=0
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)

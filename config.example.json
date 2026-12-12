@@ -19,5 +19,7 @@
   "beat_ai_threads": 2,
   "beat_ai_threshold": 0.65,
   "beat_ai_predict": true,
-  "beat_ai_lead_ms": 40
+  "beat_ai_lead_ms": 40,
+  "beat_ai_auto_sync": true,
+  "beat_ai_device_delay_ms": 20
 }
