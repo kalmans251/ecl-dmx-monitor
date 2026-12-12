@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('eclToken')||'', modes={},tab='show',state=null,cameraUrl='',busy=0;
 function headers(){return {'X-Access-Token':token,'Content-Type':'application/json'}}
-async function api(path,body){const limit=path==='/api/media'?14000:6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
+async function api(path,body){const limit=path==='/api/media'?20000:6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
 function msg(s){$('message').textContent=s}
 function setToken(){const v=prompt('설정 파일의 access_token (로컬 기본값은 빈 값)',token);if(v!==null){token=v;sessionStorage.setItem('eclToken',v);loadModes()}}
 $('token').onclick=setToken;
@@ -31,7 +31,7 @@ for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>mediaComm
 $('melonSeek').onchange=()=>mediaCommand('seek',Number($('melonSeek').value));
 function renderMedia(m){
  if(!m)return;
- $('melonStatus').textContent=m.connected?'멜론 세션 연결':'미연결';
+ $('melonStatus').textContent=m.connected?(m.control_ready?'멜론 제어 연결':'멜론 창 인식 · 제어 확인 중'):'미연결';
  $('track').textContent=m.title||'재생곡 정보 없음';$('artist').textContent=m.artist||'';
  $('melonState').textContent=m.connected?({PLAYING:'PLAYING · 재생 중',PAUSED:'PAUSED · 일시정지',STOPPED:'STOPPED · 정지'}[m.state]||m.state||'상태 확인 중'):'세션 대기';
  $('position').textContent=time(m.position);$('duration').textContent=m.duration?time(m.duration):'--:--';
@@ -40,12 +40,13 @@ function renderMedia(m){
  if(document.activeElement!==seek){seek.max=m.duration||1;seek.value=m.position||0}
  $('shuffleStatus').textContent='셔플 '+(m.shuffle===true?'ON':m.shuffle===false?'OFF':'—');
  $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
- $('melonSessions').textContent=(m.sessions||[]).join(' / ')||'인식된 세션 없음';
+ $('melonSessions').textContent=(m.backend||'')+' · '+((m.sessions||[]).join(' / ')||'인식된 창 없음');
+ $('melonControls').textContent=(m.controls||[]).map(c=>[c.name,c.id,c.help,c.invoke?'Invoke':''].filter(Boolean).join(' / ')).join('\n')||'접근성 버튼 정보 없음';
  $('melonCaps').textContent='지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
  if(!mediaBusy&&(!m.connected||!mediaFeedback))$('melonMessage').textContent=m.error||m.metadata_warning||'멜론 연결됨 · 제어 버튼으로 실제 동작을 확인하세요.';
  for(const b of document.querySelectorAll('[data-media]')){
   b.disabled=mediaBusy||!m.connected||m.capabilities?.[b.dataset.media]!==true;
-  b.title=b.disabled?'현재 멜론 세션에서 미지원 또는 처리 중':'멜론 공식 Windows 미디어 명령';
+  b.title=b.disabled?'현재 멜론 세션에서 미지원 또는 처리 중':'멜론 Windows 접근성 버튼 호출';
   const a=b.dataset.media;b.classList.toggle('media-active',a==='shuffle_on'&&m.shuffle===true||a==='shuffle_off'&&m.shuffle===false||a==='repeat_all'&&m.repeat==='all'||a==='repeat_one'&&m.repeat==='one'||a==='repeat_off'&&m.repeat==='off');
  }
 }
