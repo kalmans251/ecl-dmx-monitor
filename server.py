@@ -162,6 +162,9 @@ class App:
                         self.queue_snapshot=fresh
                     next_queue=time.monotonic()+12
                 clock=query_clock()
+                if clock.get('refresh_required'):
+                    next_queue=min(next_queue,time.monotonic()+1)
+                    clock={}
                 with self.queue_lock: self.timeline_snapshot=clock
             self.stop.wait(1)
     def queue_state(self):

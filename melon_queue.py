@@ -1,6 +1,7 @@
 """Read-only Melon queue and timeline metadata, isolated from transport commands."""
 import atexit
 import json
+import math
 import re
 import sys
 import time
@@ -21,6 +22,32 @@ def seconds(s):
 
 def time_values(text):
     return [seconds(v) for v in CLOCK.findall(clean(text))]
+
+def seek_slider_time(fields):
+    """Confirmed Melon slider: Korean total/elapsed text, corroborated by range."""
+    if clean(fields.get("name"))!="탐색 위치": return None
+    def parse_units(s):
+        m=re.fullmatch(r"(?:(\d+)\s*시간\s*)?(?:(\d+)\s*분\s*)?(?:(\d+)\s*초\s*)?",s.strip())
+        if not m or not any(v is not None for v in m.groups()): return None
+        h,mi,sec=(int(v or 0) for v in m.groups())
+        if sec>=60 or (h and mi>=60): return None
+        return h*3600+mi*60+sec
+    pair=None
+    for key in ("value","legacy_value","help"):
+        m=re.fullmatch(r"전체\s*(.+?)\s*중\s*(.+)",clean(fields.get(key)))
+        if m:
+            d,p=map(parse_units,m.groups())
+            if p is not None and d is not None and 0<=p<=d<=86400 and d>0:
+                pair=(p,d);break
+    if pair is None: return None
+    rv=fields.get("range")
+    if rv is not None:
+        if len(rv)!=3 or not all(isinstance(x,(int,float)) and math.isfinite(x) for x in rv): return None
+        lo,hi,v=rv
+        if abs(lo)>0.01 or abs(hi-pair[1])>1 or abs(v-pair[0])>1: return None
+        # Range is in seconds only when its values agree with explicit Korean time.
+        return round(v),round(hi)
+    return pair
 
 def timeline_pair(rows, bounds):
     """Read actual time strings in the verified transport area."""
@@ -110,6 +137,11 @@ def row_metadata(label,names,current_title="",current_artist=""):
             prefix=n+" "+n+" "
             if label.startswith(prefix) and label[len(prefix):] in texts:
                 title=n;artist=label[len(prefix):];break
+    if not artist:
+        words=label.split()
+        for k in range((len(words)-1)//2,1,-1):
+            if words[:k]==words[k:2*k] and words[2*k:]:
+                title=" ".join(words[:k]);artist=" ".join(words[2*k:]);break
     if artist:
         parts=title.split(" ")
         if len(parts)%2==0 and parts[:len(parts)//2]==parts[len(parts)//2:]:
@@ -142,6 +174,7 @@ class MetadataCache:
         self.pids=set()
         self.clock_nodes=[]
         self.clock_bounds=None
+        self.seek_node=None
         self.last_full=0
         self.last_queue={"items":[],"error":"재생목록 조회 대기"}
         self.title=""
@@ -175,12 +208,13 @@ class MetadataCache:
         group=find_transport(transport)
         self.clock_nodes=[]
         self.clock_bounds=None
+        self.seek_node=None
         if not group: return {"clock_candidates":[],"timeline_error":"재생 버튼 그룹 미확인"}
         bounds=[min(x["rect"][0] for x in group.values()),min(x["rect"][1] for x in group.values()),
                 max(x["rect"][2] for x in group.values()),max(x["rect"][3] for x in group.values())]
         self.clock_bounds=bounds
         l,t,r,b=bounds;h=b-t
-        clocks=[];diagnostics=[]
+        clocks=[];diagnostics=[];seek_candidates=[]
         for x in rows:
             if x["type"] not in ("Text","Custom","Slider","Edit","Button","Group","ProgressBar","Hyperlink"): continue
             # Avoid expensive property reads for unrelated chart items.
@@ -191,8 +225,17 @@ class MetadataCache:
             row={**x,"rect":rect}
             entries,fields=field_clock_rows(row)
             clocks.extend(entries)
+            if x["type"]=="Slider" and x["name"]=="탐색 위치":
+                pair=seek_slider_time(fields)
+                if pair is not None:
+                    try:
+                        if x["node"].is_visible(): seek_candidates.append((x["node"],pair))
+                    except Exception: pass
             if len(diagnostics)<40:
                 diagnostics.append({"type":x["type"],"id":x["id"],"rect":rect,**fields})
+        if len(seek_candidates)==1:
+            self.seek_node,(p,d)=seek_candidates[0]
+            return {"position":p,"duration":d,"clock_candidates":diagnostics,"timeline_source":"Melon seek slider"}
         pair=timeline_pair(clocks,bounds)
         if not pair:
             return {"clock_candidates":diagnostics,"timeline_error":"실제 시간값 미확인 · 접근성 이름/Value/HelpText/RangeValue 확인"}
@@ -201,7 +244,7 @@ class MetadataCache:
         return {"position":p,"duration":d,"clock_candidates":diagnostics}
 
     def read_clock(self):
-        if not self.win or len(self.clock_nodes)!=2: return {}
+        if not self.win or (self.seek_node is None and len(self.clock_nodes)!=2): return {}
         try:
             import ctypes
             from ctypes import wintypes as w
@@ -211,23 +254,39 @@ class MetadataCache:
             u.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
             hwnd=self.win["hwnd"];pid=w.DWORD()
             if not u.IsWindow(hwnd) or not u.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)) or pid.value!=self.win["pid"]: raise RuntimeError("창 변경")
-            title=ctypes.create_unicode_buffer(512);u.GetWindowTextW(hwnd,title,len(title))
-            if title.value!=self.win["title"]:
-                self.clock_nodes=[];return {}
-            rows=[]
-            for n,field in self.clock_nodes:
-                x=info(n,self.pids)
-                if not x or not n.is_visible(): raise RuntimeError("시간 요소 변경")
-                r=rect_of(x)
-                if not r: raise RuntimeError("시간 위치 없음")
-                fields=read_fields(x)
-                rows.append({**x,"rect":r,"name":fields.get(field,"")})
-            pair=timeline_pair(rows,self.clock_bounds)
-            if not pair: raise RuntimeError("시간 표시 변경")
-            return {"position":pair[2],"duration":pair[3],"title":self.title,"artist":self.artist,"sampled_at":time.time()}
+            def title_now():
+                title=ctypes.create_unicode_buffer(512);u.GetWindowTextW(hwnd,title,len(title))
+                return title.value
+            before=title_now()
+            if not before: return {}
+            # Track transitions invalidate old samples; refresh metadata on next full scan.
+            if before!=self.win["title"]:
+                self.clock_nodes=[];self.seek_node=None
+                return {"refresh_required":True}
+            if self.seek_node is not None:
+                x=info(self.seek_node,self.pids)
+                if not x or x["type"]!="Slider" or not self.seek_node.is_visible(): raise RuntimeError("탐색 위치 변경")
+                result=seek_slider_time(read_fields(x))
+                if result is None: raise RuntimeError("시간 값 변경")
+                p,d=result
+                source="Melon seek slider"
+            else:
+                rows=[]
+                for n,field in self.clock_nodes:
+                    x=info(n,self.pids)
+                    if not x or not n.is_visible(): raise RuntimeError("시간 요소 변경")
+                    r=rect_of(x)
+                    if not r: raise RuntimeError("시간 위치 없음")
+                    fields=read_fields(x)
+                    rows.append({**x,"rect":r,"name":fields.get(field,"")})
+                pair=timeline_pair(rows,self.clock_bounds)
+                if not pair: raise RuntimeError("시간 표시 변경")
+                p,d=pair[2:];source="Melon time text"
+            if title_now()!=before: return {"refresh_required":True}
+            return {"position":p,"duration":d,"title":self.title,"artist":self.artist,"sampled_at":time.time(),"timeline_source":source}
         except Exception:
-            self.clock_nodes=[]
-            return {}
+            self.clock_nodes=[];self.seek_node=None
+            return {"refresh_required":True}
 
     def read_queue(self):
         rows=self.discover()
@@ -265,6 +324,8 @@ class MetadataCache:
         items=[]
         cover_candidates=0
         cover_visible=0
+        cover_errors={}
+        capture=AlbumCapture(self.win)
         for box in boxes[:150]:
             r=box.get("rect") or rect_of(box)
             if not r: continue
@@ -282,44 +343,83 @@ class MetadataCache:
                     try:
                         if art["node"].is_visible(): cover_visible+=1
                     except Exception: pass
-                    encoded=cover_from_visible_element(art["node"],self.win)
+                    encoded,reason=capture.cover(art["node"])
                     if encoded: item["cover"]=encoded
+                    else: cover_errors[reason]=cover_errors.get(reason,0)+1
             items.append(item)
-        result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),
+        result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),cover_errors=cover_errors,
                       error="" if items else "재생목록 영역은 인식됐지만 곡 체크박스가 없거나 읽을 수 없습니다.")
         return result
 
-def cover_from_visible_element(element,win):
-    """Read only a confirmed visible album rectangle from the Melon window.
-    The window need not be foreground, but every sampled point must be unobscured.
-    """
+class AlbumCapture:
+    """Capture only the identified Melon HWND; expose cropped album images only."""
+    def __init__(self,win):
+        self.win=win
+        self.image=None
+        self.bounds=None
+        self.error=None
+
+    def prepare(self):
+        if self.image is not None or self.error is not None: return
+        try:
+            import ctypes
+            from ctypes import wintypes as w
+            from PIL import ImageGrab
+            u=ctypes.WinDLL("user32",use_last_error=True)
+            u.IsWindow.argtypes=[w.HWND];u.IsIconic.argtypes=[w.HWND]
+            u.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
+            u.GetWindowRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
+            hwnd=self.win["hwnd"];pid=w.DWORD();rect=w.RECT()
+            if not u.IsWindow(hwnd) or u.IsIconic(hwnd) or not u.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)) or pid.value!=self.win["pid"]:
+                self.error="window_changed_or_minimized";return
+            if not u.GetWindowRect(hwnd,ctypes.byref(rect)): self.error="window_bounds_failed";return
+            bounds=(rect.left,rect.top,rect.right,rect.bottom)
+            image=ImageGrab.grab(window=hwnd).convert("RGB")
+            if not u.GetWindowRect(hwnd,ctypes.byref(rect)) or bounds!=(rect.left,rect.top,rect.right,rect.bottom):
+                self.error="window_moved";return
+            # Pillow window capture may use DWM frame bounds instead of GetWindowRect.
+            if image.size!=(bounds[2]-bounds[0],bounds[3]-bounds[1]):
+                dwm=ctypes.WinDLL("dwmapi")
+                dwm.DwmGetWindowAttribute.argtypes=[w.HWND,w.DWORD,ctypes.c_void_p,w.DWORD]
+                if dwm.DwmGetWindowAttribute(hwnd,9,ctypes.byref(rect),ctypes.sizeof(rect))==0:
+                    bounds=(rect.left,rect.top,rect.right,rect.bottom)
+            if image.size!=(bounds[2]-bounds[0],bounds[3]-bounds[1]):
+                self.error="capture_size_mismatch";return
+            if not u.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)) or pid.value!=self.win["pid"]:
+                self.error="window_changed";return
+            self.image=image;self.bounds=bounds
+        except TypeError:
+            self.error="pillow_window_capture_requires_11_2_1"
+        except Exception as e:
+            self.error="window_capture_"+type(e).__name__
+
+    def cover(self,element):
+        try:
+            import io,base64
+            from PIL import ImageStat
+            if not element.is_visible(): return None,"element_offscreen"
+            r=element.rectangle()
+            if not (24<=r.width()<=100 and 24<=r.height()<=100): return None,"element_size"
+            self.prepare()
+            if self.error: return None,self.error
+            l,t,rr,b=self.bounds
+            if not (l<=r.left<r.right<=rr and t<=r.top<r.bottom<=b):
+                return None,"outside_window"
+            image=self.image.crop((r.left-l,r.top-t,r.right-l,r.bottom-t))
+            if max(ImageStat.Stat(image).stddev)<3: return None,"blank_capture"
+            image.thumbnail((72,72))
+            out=io.BytesIO();image.save(out,"JPEG",quality=78)
+            return base64.b64encode(out.getvalue()).decode("ascii"),"ok"
+        except Exception as e: return None,"album_"+type(e).__name__
+
+def setup_dpi():
+    if sys.platform!="win32": return
     try:
         import ctypes
-        from ctypes import wintypes as w
-        from PIL import ImageGrab
-        import io,base64
-        user=ctypes.WinDLL("user32",use_last_error=True)
-        user.WindowFromPoint.argtypes=[w.POINT]
-        user.WindowFromPoint.restype=w.HWND
-        user.GetAncestor.argtypes=[w.HWND,w.UINT]
-        user.GetAncestor.restype=w.HWND
-        user.IsWindow.argtypes=[w.HWND]
-        user.IsIconic.argtypes=[w.HWND]
-        hwnd=win["hwnd"]
-        if not user.IsWindow(hwnd) or user.IsIconic(hwnd) or not element.is_visible(): return None
-        r=element.rectangle()
-        if not (24<=r.width()<=100 and 24<=r.height()<=100): return None
-        points=[(r.left+1+round((r.width()-3)*i/4),r.top+1+round((r.height()-3)*j/4)) for i in range(5) for j in range(5)]
-        def unobscured():
-            return all(user.GetAncestor(user.WindowFromPoint(w.POINT(x,y)),2)==hwnd for x,y in points)
-        if not unobscured(): return None
-        image=ImageGrab.grab(bbox=(r.left,r.top,r.right,r.bottom),all_screens=True).convert("RGB")
-        if not unobscured(): return None
-        image.thumbnail((72,72))
-        out=io.BytesIO();image.save(out,"JPEG",quality=72)
-        return base64.b64encode(out.getvalue()).decode("ascii")
-    except Exception: return None
-
+        u=ctypes.WinDLL("user32",use_last_error=True)
+        u.SetProcessDpiAwarenessContext.argtypes=[ctypes.c_void_p]
+        u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception: pass
 
 _cache=MetadataCache()
 _worker=PersistentWorker(Path(__file__))
@@ -352,9 +452,11 @@ def serve():
         print(json.dumps(response,ensure_ascii=False),flush=True)
 
 if __name__=="__main__":
-    if "--serve-worker" in sys.argv: serve()
+    if "--serve-worker" in sys.argv:
+        setup_dpi()
+        serve()
     else:
-        print("ECL Melon queue / timeline diagnostic v3",flush=True)
+        print("ECL Melon queue / timeline diagnostic v4",flush=True)
         result=query_queue();result["timeline"]=query_clock()
         # Keep diagnostics compact: no base64 artwork.
         for row in result.get("items",[]): row["has_cover"]=bool(row.pop("cover",None))

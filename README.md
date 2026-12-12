@@ -51,6 +51,10 @@ python server.py
 
 v2 현장 결과에서 재생목록 28곡(전체 선택 체크박스 1개 별도)을 확인했다. 전체 선택 항목을 제외하고 반복된 제목을 정리한다. 시간 정보는 실제 접근성 Name, HelpText, Value, LegacyIAccessible Value 및 RangeValue를 검사한다. 숫자 슬라이더를 초 단위로 가정하지 않으며 현재/전체 시간이 명확한 경우에만 표시한다. `python melon_queue.py`는 cover_candidates, cover_visible, cover_count 및 clock_candidates를 출력한다. 앨범 영역이 화면에 가려지지 않고 실제 멜론 창 소유임을 검사한 경우에만 작은 사각형을 읽는다. 창이 전면일 필요는 없지만 다른 창이 이미지 영역을 가리면 읽지 않는다. 스크롤 밖의 이미지는 해당 위치가 노출될 때 읽을 수 있다. 실제 UIA 시간값이 없다면 다른 읽기 경로가 필요하며 미확인으로 표시한다.
 
+### v4 실제 멜론 탐색 위치 및 앨범 이미지
+
+현장 진단에서 확인한 Slider "탐색 위치"의 Value(예: 전체 3분 16초 중 2분 57초) 및 RangeValue [0,196,177]을 교차 확인해 실제 초 단위 시간을 읽는다. 값이 일치하지 않으면 표시하지 않는다. 곡이 바뀌면 이전 시간을 제거하고 목록/시간 조회를 갱신한다. 앨범 이미지는 Pillow 11.2.1 이상의 HWND 단일 창 캡처로 변경한다. 다중 모니터 및 DPI 배율을 고려하고 창 이미지 크기와 좌표가 맞지 않거나 빈 이미지이면 사용하지 않는다. 전체 창 이미지는 작업 프로세스 메모리에서만 사용하고 앨범 영역만 반환한다. 최소화된 창은 캡처하지 않는다. `python melon_queue.py` v4에서 timeline, cover_count, cover_errors를 확인한다. Windows 현장 검증 필요.
+
 ## AI 박자 추적 (선택 설치)
 
 Beat This! Live (CPJKU, ISMIR 2026) 공식 학습 체크포인트를 사용하는 실시간 rolling-window 신경망 연동이다. 소스: https://github.com/CPJKU/beat_this_live (MIT). 기존 FFT는 그대로 동작하고, AI가 설치되지 않아도 일반 서버를 실행할 수 있다.

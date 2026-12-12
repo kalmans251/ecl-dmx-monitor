@@ -1,5 +1,5 @@
 import unittest
-from melon_queue import time_values,timeline_pair,row_metadata,inside
+from melon_queue import time_values,timeline_pair,row_metadata,inside,seek_slider_time
 
 class QueueTest(unittest.TestCase):
     def test_time(self):
@@ -20,6 +20,14 @@ class QueueTest(unittest.TestCase):
     def test_duplicate_title(self):
         r=row_metadata("Storm Storm Artist",["Storm","Artist"])
         self.assertEqual((r["title"],r["artist"]),("Storm","Artist"))
+    def test_observed_korean_seek(self):
+        self.assertEqual(seek_slider_time({"name":"탐색 위치","value":"전체 3분 16초 중 2분 57초","range":[0.0,196.0,177.0]}),(177,196))
+        self.assertIsNone(seek_slider_time({"name":"볼륨","range":[0,100,50]}))
+        self.assertIsNone(seek_slider_time({"name":"탐색 위치","value":"전체 3분 16초 중 2분 57초","range":[0,100,50]}))
+        self.assertEqual(seek_slider_time({"name":"탐색 위치","value":"전체 2분 20초 중 12초","range":[0,140,12]}),(12,140))
+    def test_repeated_without_metadata(self):
+        r=row_metadata("Storm is Storm is Artist",[])
+        self.assertEqual((r["title"],r["artist"]),("Storm is","Artist"))
     def test_geometry(self):
         self.assertTrue(inside([1105,728,1126,749],[1091,497,1456,943]))
         self.assertFalse(inside([190,733,212,755],[1091,497,1456,943]))

@@ -55,7 +55,7 @@ function renderQueue(m){
 }
 async function queuePoll(){
  if(queuePending)return;queuePending=true;
- try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';queueError=r.error||'';$('queueStatus').textContent=r.error||('멜론 재생목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(r.cover_count===0?' · 멜론 앨범 영역을 가리지 않게 배치':'')+(r.timeline_error?' · 시간 미확인':''));renderQueue(state?.media)}
+ try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';queueError=r.error||'';$('queueStatus').textContent=r.error||('멜론 재생목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(r.cover_count===0?' · 앨범 캡처 미확인':'')+(r.timeline_error?' · 시간 미확인':''));renderQueue(state?.media)}
  catch(e){$('queueStatus').textContent=e.message}
  finally{queuePending=false}
 }

@@ -9,4 +9,4 @@ winrt-Windows.Media; sys_platform == 'win32'
 
 pywinauto>=0.6.9; sys_platform == 'win32'
 
-Pillow>=10; sys_platform == 'win32'
+Pillow>=11.2.1; sys_platform == 'win32'
