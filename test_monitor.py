@@ -1,0 +1,28 @@
+import json, unittest
+from pathlib import Path
+import numpy as np
+from effects import Show,NAMES,LINE_ADDR
+from audio import Spectrum
+from server import Engine,EQ_NAMES
+class Test(unittest.TestCase):
+    def setUp(self):
+        self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
+    def tearDown(self): self.e.close()
+    def test_v10(self):
+        original=Show(self.cfg['artnet_ip'],0)
+        try:
+            for m in NAMES:
+                for t in [0,.3,1.1,4.5,12.3,77.1]: self.assertEqual(self.e.frame(m,t,.35,'RGBW',[False]*10),original.frame(m,t,.35,'RGBW',[False]*10))
+        finally: original.sock.close()
+    def test_silence(self):
+        for m in EQ_NAMES: self.assertEqual(self.e.frame(m,1,1,'RGBW',[False]*10),bytes(512))
+    def test_fft(self):
+        rate=48000; t=np.arange(4096)/rate; v=self.a.analyze(.2*np.sin(2*np.pi*1000*t),rate); self.assertGreater(max(v[4:6]),.8); self.assertEqual(self.a.analyze(np.zeros(4096),rate),[0]*10)
+    def test_packet(self):
+        p=self.e.packet(bytes(512)); self.assertEqual(len(p),530); self.assertEqual(p[:8],b'Art-Net\0')
+    def test_control(self):
+        self.e.apply({'mode':101,'speed':2,'brightness':50}); self.assertEqual(self.e.mode,101); self.assertEqual(self.e.brightness,.5)
+        with self.assertRaises(ValueError): self.e.apply({'mode':500})
+        with self.assertRaises(ValueError): self.e.apply({'speed':float('nan')})
+        self.e.apply({'mode':0}); self.assertEqual(self.e.latest,bytes(512))
+if __name__=='__main__': unittest.main()

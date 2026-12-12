@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "artnet_ip": "192.168.1.100",
+  "universe": 0,
+  "dmx_enabled": true,
+  "initial_brightness": 35,
+  "camera_url": "",
+  "camera_ip": "192.168.1.60",
+  "media_app_filter": "",
+  "access_token": ""
+}

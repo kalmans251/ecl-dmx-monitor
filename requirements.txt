@@ -1,0 +1,6 @@
+numpy>=1.26,<3
+opencv-python>=4.9,<5
+PyAudioWPatch>=0.2.12; sys_platform == 'win32'
+winrt-Windows.Media.Control; sys_platform == 'win32'
+winrt-Windows.Foundation; sys_platform == 'win32'
+pycaw; sys_platform == 'win32'
