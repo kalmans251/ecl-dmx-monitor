@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from melon_desktop import query as melon_query, ALL_ACTIONS as MELON_ACTIONS, close_worker as close_melon_worker
-from melon_queue import query_queue, query_clock, close_metadata
+from melon_queue import query_queue, query_clock, close_metadata, metadata_command
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -133,7 +133,7 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'provider':'Melon','connected':False,'capabilities':{},'error':'멜론 세션 확인 중'}; self.media_command_lock=threading.Lock(); self.media_wake=threading.Event(); self.media_waiting=0; self.media_wait_lock=threading.Lock(); self.queue_lock=threading.Lock(); self.queue_snapshot={'items':[],'error':'재생목록 조회 대기'}; self.queue_wake=threading.Event(); self.timeline_snapshot={}
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'provider':'Melon','connected':False,'capabilities':{},'error':'멜론 세션 확인 중'}; self.media_command_lock=threading.Lock(); self.media_wake=threading.Event(); self.media_waiting=0; self.media_wait_lock=threading.Lock(); self.queue_lock=threading.Lock(); self.queue_snapshot={'items':[],'error':'재생목록 조회 대기'}; self.queue_wake=threading.Event(); self.timeline_snapshot={}; self.metadata_lock=threading.Lock()
     def poll_media(self):
         while not self.stop.is_set():
             with self.media_wait_lock: waiting=self.media_waiting
@@ -146,27 +146,47 @@ class App:
                     with self.media_lock: self.media_state=state
                 finally: self.media_command_lock.release()
             self.media_wake.wait(.5); self.media_wake.clear()
+    def store_queue(self,fresh):
+        with self.queue_lock:
+            old={x.get('label'):x.get('cover') for x in self.queue_snapshot.get('items',[]) if x.get('cover')}
+            for row in fresh.get('items',[]):
+                if not row.get('cover') and old.get(row.get('label')): row['cover']=old[row['label']]
+            fresh['cover_count']=sum(bool(x.get('cover')) for x in fresh.get('items',[]))
+            self.queue_snapshot=fresh
     def poll_queue(self):
         next_queue=0
         while not self.stop.is_set():
             with self.media_wait_lock: waiting=self.media_waiting
-            if not waiting:
-                if time.monotonic()>=next_queue or self.queue_wake.is_set():
-                    self.queue_wake.clear()
-                    fresh=query_queue()
-                    with self.queue_lock:
-                        old={x.get('label'):x.get('cover') for x in self.queue_snapshot.get('items',[]) if x.get('cover')}
-                        for row in fresh.get('items',[]):
-                            if not row.get('cover') and old.get(row.get('label')): row['cover']=old[row['label']]
-                        fresh['cover_count']=sum(bool(x.get('cover')) for x in fresh.get('items',[]))
-                        self.queue_snapshot=fresh
-                    next_queue=time.monotonic()+12
-                clock=query_clock()
-                if clock.get('refresh_required'):
-                    next_queue=min(next_queue,time.monotonic()+1)
-                    clock={}
-                with self.queue_lock: self.timeline_snapshot=clock
+            if not waiting and self.metadata_lock.acquire(blocking=False):
+                try:
+                    if time.monotonic()>=next_queue or self.queue_wake.is_set():
+                        self.queue_wake.clear()
+                        self.store_queue(query_queue())
+                        next_queue=time.monotonic()+12
+                    clock=query_clock()
+                    if clock.get('refresh_required'):
+                        next_queue=min(next_queue,time.monotonic()+1)
+                        clock={}
+                    with self.queue_lock: self.timeline_snapshot=clock
+                finally: self.metadata_lock.release()
             self.stop.wait(1)
+    def queue_command(self,action,value):
+        with self.media_wait_lock: self.media_waiting+=1
+        acquired=False
+        try:
+            acquired=self.metadata_lock.acquire(timeout=16)
+            if not acquired: raise RuntimeError('멜론 목록 조회 중입니다. 다시 시도하세요.')
+            result=metadata_command(action,value)
+            if action=='queue_page':
+                self.store_queue(result)
+                return {'accepted':True,'message':'멜론 목록 이동 완료','queue':self.queue_state()}
+            with self.queue_lock: self.timeline_snapshot={}
+            return result
+        finally:
+            if acquired: self.metadata_lock.release()
+            with self.media_wait_lock: self.media_waiting-=1
+            self.media_wake.set()
+            if action!='seek': self.queue_wake.set()
     def queue_state(self):
         with self.queue_lock: return self.queue_snapshot
     def media_command(self,action,value=None):
@@ -185,6 +205,7 @@ class App:
         with self.queue_lock: clock=self.timeline_snapshot.copy()
         if clock.get('title')==m.get('title') and clock.get('artist')==m.get('artist') and 0<=time.time()-clock.get('sampled_at',0)<4:
             m.update(position=clock['position'],duration=clock['duration'])
+            m['capabilities']={**m.get('capabilities',{}),'seek':bool(clock.get('seek_ready'))}
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
         for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.poll_media,self.poll_queue): threading.Thread(target=target,daemon=True).start()
@@ -229,7 +250,12 @@ def handler(app):
                     if not isinstance(p,dict) or p.get('action') not in MELON_ACTIONS: raise ValueError('미디어 명령 오류')
                     action=p['action']
                     if set(p)!=({'action','value'} if action=='seek' else {'action'}): raise ValueError('미디어 요청 형식 오류')
+                    if action=='seek': return self.reply(200,app.queue_command(action,p.get('value')))
                     return self.reply(200,app.media_command(action,p.get('value')))
+                elif path=='/api/queue-command':
+                    if not isinstance(p,dict) or set(p)!={'action','value'} or p['action'] not in ('queue_play','queue_page'):
+                        raise ValueError('목록 명령 오류')
+                    return self.reply(200,app.queue_command(p['action'],p['value']))
                 elif path=='/api/queue-refresh':
                     if p!={}: raise ValueError('목록 요청 형식 오류')
                     app.queue_wake.set()

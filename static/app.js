@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('eclToken')||'', modes={},tab='show',state=null,cameraUrl='',busy=0;
 function headers(){return {'X-Access-Token':token,'Content-Type':'application/json'}}
-async function api(path,body){const limit=path==='/api/media'?28000:6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
+async function api(path,body){const limit=(path==='/api/media'||path==='/api/queue-command')?35000:6000;try{const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(limit),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('서버 응답 시간 초과 · 연결 확인 후 다시 요청');throw e}}
 function msg(s){$('message').textContent=s}
 function setToken(){const v=prompt('설정 파일의 access_token (로컬 기본값은 빈 값)',token);if(v!==null){token=v;sessionStorage.setItem('eclToken',v);loadModes()}}
 $('token').onclick=setToken;
@@ -21,21 +21,30 @@ $('full').onclick=()=>{const el=document.querySelector('.video');if(document.ful
 function time(s){return Number.isFinite(s)?Math.floor(s/60).toString().padStart(2,'0')+':'+Math.floor(s%60).toString().padStart(2,'0'):'--:--'}
 let mediaBusy=false,mediaFeedback=false;
 async function mediaCommand(action,value){
- if(mediaBusy)return;mediaBusy=true;mediaFeedback=true;
+ if(mediaBusy||queueBusy)return;mediaBusy=true;mediaFeedback=true;
  $('melonMessage').textContent='멜론 명령 처리 중…';renderMedia(state?.media);
  try{const r=await api('/api/media',value===undefined?{action}:{action,value});$('melonMessage').textContent=(r.message||'명령 수락')+(Number.isFinite(r.elapsed_ms)?' · '+r.elapsed_ms+' ms':'')}
  catch(e){$('melonMessage').textContent=e.message}
  finally{mediaBusy=false;renderMedia(state?.media)}
 }
 for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>mediaCommand(b.dataset.media);
-$('melonSeek').onchange=()=>mediaCommand('seek',Number($('melonSeek').value));
-let queueItems=[],queueFingerprint='',queuePending=false,queueError='재생목록 조회 대기';
+let seekDragging=false,seekTrack=null;
+const seekEl=$('melonSeek');
+function captureSeekTrack(){const m=state?.media;if(!m?.capabilities?.seek)return;seekTrack={title:m.title||'',artist:m.artist||''};seekDragging=true}
+seekEl.addEventListener('pointerdown',captureSeekTrack);
+seekEl.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)&&!seekDragging)captureSeekTrack()});
+seekEl.oninput=()=>{if(!seekDragging)captureSeekTrack();$('position').textContent=time(+seekEl.value);seekEl.style.setProperty('--seek-fill',(100*(+seekEl.value)/(+seekEl.max||1))+'%')};
+seekEl.onchange=()=>{const track=seekTrack;seekDragging=false;seekTrack=null;if(track)mediaCommand('seek',{...track,seconds:+seekEl.value})};
+seekEl.addEventListener('pointerup',()=>setTimeout(()=>{seekDragging=false;seekTrack=null},0));
+seekEl.addEventListener('pointercancel',()=>{seekDragging=false;seekTrack=null});
+seekEl.addEventListener('blur',()=>{seekDragging=false;seekTrack=null});
+let queueItems=[],queueFingerprint='',queuePending=false,queueError='재생목록 조회 대기',queueScroll={},queueBusy=false;
 const queueArtCache=new Map();
 function coverSrc(row){return row?.cover&&/^[A-Za-z0-9+/=]+$/.test(row.cover)&&row.cover.length<30000?'data:image/jpeg;base64,'+row.cover:''}
 function currentRow(row,m){const title=m?.title||'',artist=m?.artist||'';if(!title)return false;return row.title===title&&(!artist||row.artist===artist||row.label===title+' '+artist)||row.label===title+' '+artist||row.label===title+' '+artist+' 아티스트 채널'}
 function renderQueue(m){
  const list=$('queueList');
- const key=JSON.stringify([queueItems,queueError,m?.title,m?.artist,m?.state]);
+ const key=JSON.stringify([queueItems,queueError,m?.title,m?.artist,m?.state,queueBusy,mediaBusy]);
  if(key===queueFingerprint)return;
  queueFingerprint=key;
  const scroll=list.scrollTop;
@@ -47,15 +56,36 @@ function renderQueue(m){
   const idx=document.createElement('span');idx.className='queue-index';idx.textContent=i+1;
   const cover=document.createElement('div');cover.className='queue-cover';cover.textContent='♫';const src=coverSrc(row);if(src){const img=document.createElement('img');img.alt='';img.loading='lazy';img.src=src;cover.append(img)}
   const meta=document.createElement('div');meta.style.minWidth='0';const title=document.createElement('div');title.className='queue-title';title.textContent=row.title||row.label;title.title=row.label||row.title;const artist=document.createElement('div');artist.className='queue-artist';artist.textContent=row.artist||'가수 정보 미확인';meta.append(title,artist);
-  const indicator=document.createElement('span');indicator.className='queue-now';indicator.textContent=active?(m.state==='PLAYING'?'▮▮':'●'):'';
+  const indicator=document.createElement('button');indicator.className='queue-now';indicator.textContent=active&&m?.state==='PLAYING'?'▮▮':'▶';indicator.type='button';indicator.title=row.playable?'이 곡 재생':'현재 멜론에서 재생 버튼 미확인';indicator.setAttribute('aria-label',(row.title||row.label)+' 재생');indicator.disabled=!row.playable||queueBusy||mediaBusy;
+  const play=()=>{if(!indicator.disabled)queueCommand('queue_play',row.label)};
+  indicator.onclick=e=>{e.stopPropagation();play()};el.classList.toggle('playable',!!row.playable);el.onclick=play;
   el.append(idx,cover,meta,indicator);list.append(el);
  });list.scrollTop=scroll;
  const now=queueItems.find(row=>currentRow(row,m)),src=coverSrc(now),img=$('nowArt');
  if(src){if(img.getAttribute('src')!==src)img.src=src;img.hidden=false}else{img.hidden=true;img.removeAttribute('src')}
 }
+function renderQueueNavigation(){
+ $('queuePrev').disabled=queueBusy||mediaBusy||!queueScroll.previous;
+ $('queueNext').disabled=queueBusy||mediaBusy||!queueScroll.next;
+ $('queuePageInfo').textContent=Number.isFinite(queueScroll.percent)?'목록 위치 '+queueScroll.percent+'%':'멜론에 표시된 목록';
+}
+function applyQueue(r){
+ queueItems=Array.isArray(r.items)?r.items:[];queueScroll=r.scroll||{};$('queueCount').textContent=queueItems.length+'곡 인식';queueError=r.error||'';
+ $('queueStatus').textContent=r.error||('현재 노출된 목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(!queueScroll.previous&&!queueScroll.next?' · 더 많은 곡은 멜론 목록 스크롤 후 갱신':'')+(r.timeline_error?' · 시간 미확인':''));
+ renderQueueNavigation();renderQueue(state?.media);
+}
+async function queueCommand(action,value){
+ if(queueBusy||mediaBusy)return;queueBusy=true;renderQueueNavigation();renderQueue(state?.media);
+ $('melonMessage').textContent=action==='queue_play'?'선택 곡 재생 요청 중…':'멜론 목록 이동 중…';mediaFeedback=true;
+ try{const r=await api('/api/queue-command',{action,value});if(r.queue){applyQueue(r.queue);$('queueList').scrollTop=0}$('melonMessage').textContent=r.message||'요청 완료'}
+ catch(e){$('melonMessage').textContent=e.message}
+ finally{queueBusy=false;renderQueueNavigation();renderQueue(state?.media)}
+}
+$('queuePrev').onclick=()=>queueCommand('queue_page','previous');
+$('queueNext').onclick=()=>queueCommand('queue_page','next');
 async function queuePoll(){
- if(queuePending)return;queuePending=true;
- try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';queueError=r.error||'';$('queueStatus').textContent=r.error||('멜론 재생목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(r.cover_count===0?' · 멜론 앨범 영역이 보이도록 배치 후 새로고침':'')+(r.timeline_error?' · 시간 미확인':''));renderQueue(state?.media)}
+ if(queuePending||queueBusy)return;queuePending=true;
+ try{const r=await api('/api/queue');if(!queueBusy)applyQueue(r)}
  catch(e){$('queueStatus').textContent=e.message}
  finally{queuePending=false}
 }
@@ -67,18 +97,20 @@ for(const a of document.querySelectorAll('.sidebar a'))a.onclick=()=>{document.q
 setInterval(queuePoll,3000);queuePoll();
 function renderMedia(m){
  if(!m)return;
- renderQueue(m);
+ renderQueue(m);renderQueueNavigation();
  const playing=m.state==='PLAYING';
  $('playGlyph').hidden=playing;$('pauseGlyph').hidden=!playing;
- $('playToggle').disabled=mediaBusy||!m.connected||m.capabilities?.[playing?'pause':'play']!==true;
+ $('playToggle').disabled=mediaBusy||queueBusy||!m.connected||m.capabilities?.[playing?'pause':'play']!==true;
  $('playToggle').title=playing?'일시정지':'재생';$('playToggle').setAttribute('aria-label',playing?'일시정지':'재생');
  $('melonStatus').textContent=m.connected?(m.control_ready?'멜론 제어 연결':'멜론 창 인식 · 제어 확인 중'):'미연결';
  $('track').textContent=m.title||'재생곡 정보 없음';$('artist').textContent=m.artist||'';
  $('melonState').textContent=m.connected?({PLAYING:'PLAYING · 재생 중',PAUSED:'PAUSED · 일시정지',STOPPED:'STOPPED · 정지'}[m.state]||m.state||'상태 확인 중'):'세션 대기';
- $('position').textContent=time(m.position);$('duration').textContent=m.duration?time(m.duration):'--:--';
+ if(!seekDragging)$('position').textContent=time(m.position);$('duration').textContent=m.duration?time(m.duration):'--:--';
  $('progress').max=m.duration||1;$('progress').value=m.position||0;
- const seek=$('melonSeek');seek.disabled=mediaBusy||!m.connected||!m.capabilities?.seek||!m.duration;seek.hidden=seek.disabled;
- if(document.activeElement!==seek){seek.max=m.duration||1;seek.value=m.position||0}
+ const seek=$('melonSeek'),canSeek=!!(m.connected&&m.capabilities?.seek&&m.duration);
+ seek.disabled=mediaBusy||queueBusy||!canSeek;seek.hidden=!canSeek;$('progress').hidden=canSeek;
+ if(!seekDragging){seek.max=m.duration||1;seek.value=m.position||0}
+ seek.style.setProperty('--seek-fill',(100*(+seek.value)/(+seek.max||1))+'%');
  $('shuffleStatus').textContent='셔플 '+(m.shuffle===true?'ON':m.shuffle===false?'OFF':'상태 미확인');
  $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
  $('melonSessions').textContent=(m.backend||'')+' · '+((m.sessions||[]).join(' / ')||'인식된 창 없음');
@@ -86,7 +118,7 @@ function renderMedia(m){
  $('melonCaps').textContent=(m.cache_source?'탐색 '+m.cache_source+' · '+(m.lookup_ms??'—')+' ms · ':'')+'지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
  if(!mediaBusy&&(!m.connected||!mediaFeedback))$('melonMessage').textContent=m.error||m.metadata_warning||'멜론 연결됨 · 제어 버튼으로 실제 동작을 확인하세요.';
  for(const b of document.querySelectorAll('[data-media]')){
-  b.disabled=mediaBusy||!m.connected||m.capabilities?.[b.dataset.media]!==true;
+  b.disabled=mediaBusy||queueBusy||!m.connected||m.capabilities?.[b.dataset.media]!==true;
   b.title=b.disabled?'현재 멜론 세션에서 미지원 또는 처리 중':'멜론 Windows 접근성 버튼 호출';
   const a=b.dataset.media;b.classList.toggle('media-active',a==='shuffle_toggle'&&m.shuffle===true||a==='repeat_toggle'&&(m.repeat==='all'||m.repeat==='one')||a==='shuffle_on'&&m.shuffle===true||a==='shuffle_off'&&m.shuffle===false||a==='repeat_all'&&m.repeat==='all'||a==='repeat_one'&&m.repeat==='one'||a==='repeat_off'&&m.repeat==='off');
  }

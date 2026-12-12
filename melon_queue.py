@@ -175,6 +175,9 @@ class MetadataCache:
         self.clock_nodes=[]
         self.clock_bounds=None
         self.seek_node=None
+        self.queue_panel=None
+        self.play_targets={}
+        self.scroll_node=None
         self.last_full=0
         self.last_queue={"items":[],"error":"재생목록 조회 대기"}
         self.title=""
@@ -283,12 +286,108 @@ class MetadataCache:
                 if not pair: raise RuntimeError("시간 표시 변경")
                 p,d=pair[2:];source="Melon time text"
             if title_now()!=before: return {"refresh_required":True}
-            return {"position":p,"duration":d,"title":self.title,"artist":self.artist,"sampled_at":time.time(),"timeline_source":source}
+            writable=False
+            if self.seek_node is not None:
+                try: writable=not bool(self.seek_node.iface_range_value.CurrentIsReadOnly)
+                except Exception: pass
+            return {"position":p,"duration":d,"title":self.title,"artist":self.artist,"sampled_at":time.time(),"timeline_source":source,"seek_ready":writable}
         except Exception:
             self.clock_nodes=[];self.seek_node=None
             return {"refresh_required":True}
 
-    def read_queue(self):
+    def seek(self,value):
+        if not isinstance(value,dict) or set(value)!={"seconds","title","artist"} or type(value["seconds"]) is not int:
+            raise ValueError("재생 위치 요청 오류")
+        clock=self.read_clock()
+        if not clock.get("seek_ready") or (clock.get("title"),clock.get("artist"))!=(value["title"],value["artist"]):
+            raise RuntimeError("현재 곡 또는 탐색 슬라이더가 변경되었습니다. 화면 갱신 후 다시 시도하세요.")
+        target=value["seconds"]
+        if not 0<=target<=clock["duration"]: raise ValueError("재생 위치 범위 오류")
+        rv=self.seek_node.iface_range_value
+        if rv.CurrentIsReadOnly: raise RuntimeError("멜론 탐색 위치가 읽기 전용입니다.")
+        if abs(float(rv.CurrentMinimum))>.01 or abs(float(rv.CurrentMaximum)-clock["duration"])>1:
+            raise RuntimeError("재생 위치 범위 변경")
+        rv.SetValue(float(target))
+        return {"accepted":True,"message":"멜론 재생 위치 변경 요청 완료 · 실제 시간 갱신 확인"}
+
+    def scroll_info(self):
+        if self.scroll_node is None: return {"previous":False,"next":False}
+        try:
+            sp=self.scroll_node.iface_scroll
+            if not sp.CurrentVerticallyScrollable: return {"previous":False,"next":False}
+            pct=float(sp.CurrentVerticalScrollPercent)
+            if not 0<=pct<=100: return {"previous":False,"next":False}
+            return {"previous":pct>.1,"next":pct<99.9,"percent":round(pct,1)}
+        except Exception: return {"previous":False,"next":False}
+
+    def find_scroll(self,panel,children,pr):
+        self.scroll_node=None
+        # Restrict scroll to the verified playlist panel or a similarly bounded
+        # scroll container. Never scroll the whole Melon document/chart.
+        candidates=[panel]
+        for x in children:
+            if x["type"] in ("Pane","Group","Custom","List","DataGrid"):
+                candidates.append(x)
+        try:
+            n=panel["node"]
+            for _ in range(3):
+                n=n.parent()
+                x=info(n,self.pids)
+                if not x: break
+                candidates.append(x)
+        except Exception: pass
+        w,h=pr[2]-pr[0],pr[3]-pr[1]
+        if min(w,h)<=0: return
+        valid=[]
+        for x in candidates:
+            try:
+                r=rect_of(x)
+                if not r or r[2]-r[0]<w*.65 or r[2]-r[0]>w*1.12 or r[3]-r[1]<h*.45 or r[3]-r[1]>h*1.2: continue
+                if abs(r[0]-pr[0])>w*.2 or abs(r[2]-pr[2])>w*.2 or abs(r[1]-pr[1])>h*.25: continue
+                if not x["node"].is_visible(): continue
+                sp=x["node"].iface_scroll
+                if sp.CurrentVerticallyScrollable:
+                    if x is panel:
+                        self.scroll_node=x["node"];return
+                    valid.append(x["node"])
+            except Exception: continue
+        if len(valid)==1: self.scroll_node=valid[0]
+
+    def page(self,direction):
+        if direction not in ("previous","next"): raise ValueError("목록 이동 방향 오류")
+        # Discover again before changing scroll to avoid stale/moved UIA objects.
+        self.read_queue(capture_art=False)
+        if not self.scroll_info().get(direction):
+            raise RuntimeError("이 방향으로 이동 가능한 멜론 목록 스크롤을 확인하지 못했습니다. 멜론에서 직접 스크롤해 주세요.")
+        sp=self.scroll_node.iface_scroll
+        # UIA ScrollAmount: NoAmount=2, LargeDecrement=0, LargeIncrement=3.
+        sp.Scroll(2,0 if direction=="previous" else 3)
+        time.sleep(.25)
+        return self.read_queue(capture_art=False)
+
+    def play_item(self,value):
+        if not isinstance(value,str) or not 1<=len(value)<=300: raise ValueError("곡 선택 요청 오류")
+        # Re-read the actual current page, do not use stale labels or row numbers.
+        snapshot=self.read_queue(capture_art=False)
+        if sum(x["label"]==value for x in snapshot.get("items",[]))!=1:
+            raise RuntimeError("현재 멜론 목록에서 해당 곡을 유일하게 찾지 못했습니다.")
+        target=self.play_targets.get(value)
+        if not target: raise RuntimeError("곡 재생 버튼이 보이지 않거나 지원되지 않습니다. 목록을 이동해 주세요.")
+        node,box,expected,pr=target
+        x=info(node,self.pids);bx=info(box,self.pids)
+        if not x or not bx or bx["name"]!=value or bx["type"]!="CheckBox" or x["name"]!=expected or x["type"] not in ("Hyperlink","Button") or not x["name"].endswith(" 곡 재생"):
+            raise RuntimeError("곡 목록 상태 변경")
+        if not node.is_visible() or not node.is_enabled() or not box.is_visible(): raise RuntimeError("곡 재생 버튼 비활성")
+        r=rect_of(x);br=rect_of(bx)
+        if not inside(r,pr) or not inside(br,pr) or abs((r[1]+r[3]-br[1]-br[3])/2)>22 or r[0]<br[2]-3:
+            raise RuntimeError("곡 재생 버튼 위치 변경")
+        node.iface_invoke.Invoke()
+        return {"accepted":True,"message":"선택 곡 재생 요청 완료 · 실제 재생곡 확인"}
+
+    def read_queue(self,capture_art=True):
+        self.queue_panel=None
+        self.play_targets={}
+        self.scroll_node=None
         rows=self.discover()
         clock=self.scan_clock(rows)
         panels=[x for x in rows if x["id"]==QUEUE_ID]
@@ -301,6 +400,9 @@ class MetadataCache:
         if not pr: return {**result,"error":"재생목록 영역 위치 미확인"}
         children=[r for n in panel["node"].descendants() if (r:=info(n,self.pids)) is not None]
         result["panel_children"]=len(children)
+        self.queue_panel=panel["node"]
+        self.find_scroll(panel,children,pr)
+        result["scroll"]=self.scroll_info()
         # Some Chromium versions expose queue content as a sibling instead of child.
         # Only use geometry fallback when both the exact panel and right-side row are known.
         boxes=[x for x in children if x["type"]=="CheckBox" and x["name"] not in NON_SONG]
@@ -334,6 +436,21 @@ class MetadataCache:
             siblings=[x for x in candidates if x["rect"][0]>=r[2]-3 and abs((x["rect"][1]+x["rect"][3])/2-mid)<=35]
             # Queue row checkbox label is the primary source. Never infer from the chart.
             item=row_metadata(box["name"],[x["name"] for x in siblings],self.title,self.artist)
+            # The confirmed Melon queue exposes an album hyperlink named "... 곡 재생".
+            # Only accept one such control in the same visible checkbox row.
+            plays=[x for x in siblings if x["type"] in ("Hyperlink","Button") and x["name"].endswith(" 곡 재생")
+                   and inside(x["rect"],pr) and inside(r,pr)
+                   and abs((x["rect"][1]+x["rect"][3])/2-mid)<=22
+                   and 0<x["rect"][2]-x["rect"][0]<=100 and 0<x["rect"][3]-x["rect"][1]<=100]
+            item["playable"]=False
+            if len(plays)==1:
+                play=plays[0]
+                try:
+                    node=play["node"]
+                    if box["node"].is_visible() and node.is_visible() and node.is_enabled() and bool(node.iface_invoke):
+                        self.play_targets[item["label"]]=(node,box["node"],play["name"],pr)
+                        item["playable"]=True
+                except Exception: pass
             arts=[x for x in siblings if (x["type"]=="Image" or (x["type"]=="Hyperlink" and x["name"].endswith(" 곡 재생")))
                   and 24<=x["rect"][2]-x["rect"][0]<=100 and 24<=x["rect"][3]-x["rect"][1]<=100
                   and .75<=(x["rect"][2]-x["rect"][0])/(x["rect"][3]-x["rect"][1])<=1.33 and inside(x["rect"],pr)]
@@ -344,12 +461,19 @@ class MetadataCache:
                     try:
                         if art["node"].is_visible(): cover_visible+=1
                     except Exception: pass
-                    encoded,reason=capture.cover(art["node"])
-                    if encoded:
-                        item["cover"]=encoded
-                        cover_sources[reason]=cover_sources.get(reason,0)+1
-                    else: cover_errors[reason]=cover_errors.get(reason,0)+1
+                    if capture_art:
+                        encoded,reason=capture.cover(art["node"])
+                        if encoded:
+                            item["cover"]=encoded
+                            cover_sources[reason]=cover_sources.get(reason,0)+1
+                        else: cover_errors[reason]=cover_errors.get(reason,0)+1
             items.append(item)
+        from collections import Counter
+        counts=Counter(x["label"] for x in items)
+        for item in items:
+            if counts[item["label"]]!=1:
+                item["playable"]=False
+                self.play_targets.pop(item["label"],None)
         result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),cover_errors=cover_errors,cover_sources=cover_sources,
                       error="" if items else "재생목록 영역은 인식됐지만 곡 체크박스가 없거나 읽을 수 없습니다.")
         return result
@@ -487,6 +611,11 @@ def query_clock():
     try: return _worker.request("clock")
     except Exception: return {}
 
+def metadata_command(action,value):
+    if sys.platform!="win32": raise RuntimeError("Windows 멜론 전용")
+    if action not in ("seek","queue_play","queue_page"): raise ValueError("지원하지 않는 명령")
+    return _worker.request({"command":action,"value":value})
+
 def close_metadata():
     _worker.close()
 
@@ -497,6 +626,12 @@ def serve():
             req=json.loads(line);ident=req["id"]
             if req["action"]=="queue": data=_cache.read_queue()
             elif req["action"]=="clock": data=_cache.read_clock()
+            elif isinstance(req["action"],dict):
+                command=req["action"].get("command");value=req["action"].get("value")
+                if command=="seek": data=_cache.seek(value)
+                elif command=="queue_play": data=_cache.play_item(value)
+                elif command=="queue_page": data=_cache.page(value)
+                else: raise ValueError("unknown metadata command")
             else: raise ValueError("unknown metadata request")
             response={"id":ident,"ok":True,"result":data}
         except Exception as e:
@@ -508,7 +643,7 @@ if __name__=="__main__":
         setup_dpi()
         serve()
     else:
-        print("ECL Melon queue / timeline diagnostic v5",flush=True)
+        print("ECL Melon queue / timeline diagnostic v6",flush=True)
         result=query_queue();result["timeline"]=query_clock()
         # Keep diagnostics compact: no base64 artwork.
         for row in result.get("items",[]): row["has_cover"]=bool(row.pop("cover",None))
