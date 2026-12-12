@@ -84,7 +84,15 @@ async function transport(action,expires){
      if(action==='pause')v.pause();
      else await v.play();
    }else throw Error('재생할 음악을 먼저 선택하세요');
-   await waitFor(()=>{const s=state();return s.state===target||(action==='play'&&s.state==='BUFFERING')},expires,3500);
+   const reached=()=>{const s=state();return s.state===target||(action==='play'&&s.state==='BUFFERING')};
+   try{await waitFor(reached,expires,2200)}
+   catch(e){
+     check(expires);const current=mediaElement();
+     if(!current||state().state==='AD')throw e;
+     // Idempotent fallback, not a second toggle.
+     if(action==='pause')current.pause();else await current.play();
+     await waitFor(reached,expires,2200);
+   }
    return action==='play'?'재생 상태 확인':'일시정지 확인';
  }else if(action==='next'||action==='previous'){
    const oldUrl=location.href,oldTitle=before.title,oldTime=before.position;

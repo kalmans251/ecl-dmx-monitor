@@ -21,7 +21,8 @@ async function sendMusic(id,msg){
  if(!isMusic(tab.url))throw Error('YouTube Music 탭 아님');
  try{return await chrome.tabs.sendMessage(id,msg)}
  catch(e){
-   // After an unpacked extension reload, existing tabs may need reinjection.
+   // Retry only when no listener received the command, never after an ambiguous disconnect.
+   if(!/Receiving end does not exist|Could not establish connection/i.test(String(e.message||e)))throw e;
    await chrome.scripting.executeScript({target:{tabId:id},files:['content.js']});
    return chrome.tabs.sendMessage(id,msg);
  }
@@ -85,8 +86,9 @@ async function resolvePlayer(cfg,allowOpen){
  // Never pick the catalog tab as the audio player.
  if(Number.isInteger(cfg.player)&&cfg.player!==cfg.browse){
    try{const t=await chrome.tabs.get(cfg.player);if(isMusic(t.url))return cfg.player;
-     // Do not create repeated tabs while the user is completing sign-in.
-     if(!allowOpen||Date.now()-lastOpen<30000)return null;
+     // Keep the designated tab reserved if the user is signing in or has navigated away.
+     // Wait for it to return to Music, or for the user to close/re-pair it.
+     return cfg.player;
    }catch(e){}
  }
  const tabs=(await chrome.tabs.query({url:BASE+'/*'})).filter(t=>t.id!==cfg.browse);
