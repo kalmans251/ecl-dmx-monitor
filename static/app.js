@@ -41,7 +41,7 @@ function renderMedia(m){
  $('shuffleStatus').textContent='셔플 '+(m.shuffle===true?'ON':m.shuffle===false?'OFF':'—');
  $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
  $('melonSessions').textContent=(m.backend||'')+' · '+((m.sessions||[]).join(' / ')||'인식된 창 없음');
- $('melonControls').textContent=(m.controls||[]).map(c=>[c.name,c.id,c.help,c.invoke?'Invoke':''].filter(Boolean).join(' / ')).join('\n')||'접근성 버튼 정보 없음';
+ $('melonControls').textContent=(m.controls||[]).map(c=>[c.type,c.name,c.id,c.help,c.invoke?'Invoke':''].filter(Boolean).join(' / ')).join('\n')||'접근성 버튼 정보 없음';
  $('melonCaps').textContent='지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
  if(!mediaBusy&&(!m.connected||!mediaFeedback))$('melonMessage').textContent=m.error||m.metadata_warning||'멜론 연결됨 · 제어 버튼으로 실제 동작을 확인하세요.';
  for(const b of document.querySelectorAll('[data-media]')){

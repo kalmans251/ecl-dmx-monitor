@@ -72,7 +72,33 @@ def inspect_uia(action=None):
         dump=[]
         # Chromium/Electron accessibility may be hosted by a renderer process.
         # Restrict every element to the selected window subtree and Melon Player.exe PIDs.
-        for node in root.descendants(control_type="Button"):
+        from pywinauto import uia_defines
+        # Inspect the raw tree as well as the normal control tree: custom web
+        # controls need not advertise the Button control type.
+        uia=uia_defines.IUIA()
+        state["root"]={"name":str(root.element_info.name or ""),"class":str(root.element_info.class_name or "")}
+        nodes=root.descendants()
+        state["descendant_count"]=len(nodes)
+        state["tree_view"]="control"
+        if not nodes:
+            try:
+                raw=uia.iuia.RawViewWalker
+                children=[]
+                queue=[root.element_info.element]
+                while queue and len(children)<200:
+                    parent=queue.pop(0)
+                    child=raw.GetFirstChildElement(parent)
+                    while child and len(children)<200:
+                        from pywinauto.uia_element_info import UIAElementInfo
+                        from pywinauto.controls.uiawrapper import UIAWrapper
+                        children.append(UIAWrapper(UIAElementInfo(child)))
+                        queue.append(child)
+                        child=raw.GetNextSiblingElement(child)
+                nodes=children
+                state["tree_view"]="raw"
+                state["descendant_count"]=len(nodes)
+            except Exception as e: state["raw_tree_error"]=str(e)[:300]
+        for node in nodes[:350]:
             try:
                 el=node.element_info
                 name=str(el.name or "")
@@ -86,9 +112,9 @@ def inspect_uia(action=None):
                     invoke=False
                 try: help_text=str(el.element.CurrentHelpText or "")
                 except Exception: help_text=""
-                if len(dump)<150:
-                    dump.append({"name":name,"id":str(el.automation_id or ""),"help":help_text,"pid":pid,"enabled":enabled,"offscreen":not visible,"invoke":invoke})
-                if pid not in pids or not enabled or not visible or not invoke: continue
+                if len(dump)<200:
+                    dump.append({"name":name,"type":str(el.control_type or ""),"class":str(el.class_name or ""),"id":str(el.automation_id or ""),"help":help_text,"pid":pid,"enabled":enabled,"offscreen":not visible,"invoke":invoke})
+                if pid not in pids or not enabled or not visible or not invoke or el.control_type not in ("Button","Custom"): continue
                 for k in ACTIONS:
                     if matches_action(name,k): matches[k].append(node)
             except Exception:
@@ -107,7 +133,7 @@ def inspect_uia(action=None):
         if not state["capabilities"].get(action): raise RuntimeError("해당 명령의 활성 접근성 버튼이 유일하지 않습니다.")
         target=matches[action][0]
         el=target.element_info
-        if el.process_id not in pids or not target.is_enabled() or not target.is_visible() or not matches_action(el.name,action):
+        if el.process_id not in pids or el.control_type not in ("Button","Custom") or not target.is_enabled() or not target.is_visible() or not matches_action(el.name,action):
             raise RuntimeError("버튼 상태 변경")
         target.iface_invoke.Invoke()
         return {"accepted":True,"message":"멜론 접근성 버튼 호출 완료 · 실제 상태 확인 필요"}
@@ -135,7 +161,7 @@ def main():
         try: print(json.dumps(inspect_uia(args.action),ensure_ascii=False),flush=True); return 0
         except Exception as e: print(json.dumps({"error":f"{type(e).__name__}: {e}"},ensure_ascii=False),flush=True); return 1
     if args.action: p.error("diagnostic is read-only")
-    print("ECL Melon desktop diagnostic v4",flush=True)
+    print("ECL Melon desktop diagnostic v5",flush=True)
     if args.legacy_check:
         try:
             r=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-File",str(Path(__file__).with_name("melon_uia.ps1")),"-Action","status"],capture_output=True,encoding="utf-8",errors="replace",timeout=8)
