@@ -156,7 +156,7 @@ class App:
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'])
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}))
-        self.detector=PersonDetector(self.camera); self.output=AudioOutput()
+        self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput()
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
         self.operation_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
     def run_operation(self):
@@ -231,6 +231,9 @@ def handler(app):
             if path=='/api/live': return self.live_stream()
             if path=='/api/state': return self.reply(200,app.state())
             if path=='/api/modes': return self.reply(200,MODES)
+            if path=='/api/camera-detection':
+                jpg=app.detector.image()
+                return self.reply(200,jpg,'image/jpeg') if jpg else self.reply(503,{'error':'검출 영상 대기'})
             if path=='/api/camera':
                 with app.camera.lock: jpg=app.camera.jpeg if time.monotonic()-app.camera.updated<3 else None
                 return self.reply(200,jpg,'image/jpeg') if jpg else self.reply(503,{'error':'영상 없음'})

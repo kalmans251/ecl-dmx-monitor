@@ -69,51 +69,7 @@ class Operation:
                     "mute_requested":self.sleep and self.settings["mute_sleep"],
                     "blackout_requested":self.sleep and self.settings["blackout_sleep"]}
 
-class PersonDetector:
-    """OpenCV HOG pedestrian detector, bounded CPU, no cloud or image retention."""
-    def __init__(self,camera):
-        self.camera=camera
-        self.stop=threading.Event()
-        self.lock=threading.Lock()
-        self.result={"count":None,"updated":0.,"error":"사람 감지 초기화 중","method":"OpenCV HOG"}
-    def state(self):
-        with self.lock: s=self.result.copy()
-        s["fresh"]=not s["error"] and time.monotonic()-s.pop("updated",0)<3 and self.camera.status()["fresh"]
-        if not s["fresh"]: s["count"]=None
-        return s
-    def run(self):
-        try:
-            import cv2
-            import numpy as np
-            hog=cv2.HOGDescriptor()
-            hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-        except Exception as e:
-            with self.lock:self.result["error"]="감지 초기화 실패: "+type(e).__name__
-            return
-        previous=0.
-        while not self.stop.is_set():
-            try:
-                with self.camera.lock:
-                    jpg,stamp=self.camera.jpeg,self.camera.updated
-                if not jpg or time.monotonic()-stamp>=3:
-                    with self.lock:self.result.update(count=None,updated=0.,error="CCTV 영상 대기")
-                elif stamp!=previous:
-                    previous=stamp
-                    frame=cv2.imdecode(np.frombuffer(jpg,dtype=np.uint8),cv2.IMREAD_COLOR)
-                    if frame is None: raise RuntimeError("영상 디코딩 실패")
-                    h,w=frame.shape[:2]
-                    scale=min(1.,640/w,480/h)
-                    if scale<1: frame=cv2.resize(frame,(max(1,round(w*scale)),max(1,round(h*scale))))
-                    started=time.monotonic()
-                    rects,weights=hog.detectMultiScale(frame,winStride=(8,8),padding=(8,8),scale=1.08)
-                    boxes=[]
-                    for (x,y,bw,bh),score in zip(rects,weights):
-                        if float(score)>=0.5:boxes.append([int(x),int(y),int(bw),int(bh)])
-                    # HOG grouping already suppresses overlaps; report only count.
-                    with self.lock:self.result.update(count=len(boxes),updated=stamp,error="",infer_ms=round((time.monotonic()-started)*1000))
-            except Exception as e:
-                with self.lock:self.result.update(count=None,updated=0.,error="사람 감지 오류: "+type(e).__name__)
-            self.stop.wait(.8)
+from person_detection import PersonDetector
 
 class AudioOutput:
     """Own only a mute that we applied, and restore it when leaving sleep."""

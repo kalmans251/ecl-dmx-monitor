@@ -119,6 +119,7 @@ function renderOperation(s){
  const people=d.fresh?(d.count>0?d.count+'명 감지':'사람 미감지'):'감지 대기 / 오류';
  status('personBadge',people,d.fresh&&d.count>0);status('opPerson',people,d.fresh&&d.count>0);
  $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'');
+ $('personFps').textContent=d.fresh&&d.fps!=null?'검출 '+d.fps+' FPS':'검출 FPS —';
  status('opDetector',d.fresh?'온라인':'대기 / 오류',d.fresh);
  const badge=$('operationBadge');badge.textContent=o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
  $('operationReason').textContent=o.reason;$('countdown').textContent=o.remaining==null?'':o.remaining+'초';
@@ -155,6 +156,18 @@ async function poll(){try{
  $('activeMode').textContent=s.active_mode+' · '+(modes[s.active_mode]||'');
  if(!busy&&$('message').textContent==='연결 대기')msg('서버 연결 정상')
  }catch(e){$('serverBadge').textContent='● Offline';$('serverBadge').classList.add('offline');msg('서버 연결: '+e.message)}finally{setTimeout(poll,500)}}
-async function cameraPoll(){try{if(state?.camera.fresh){const r=await fetch('/api/camera',{headers:headers(),signal:AbortSignal.timeout(3000)});if(r.ok){const url=URL.createObjectURL(await r.blob());$('camera').src=url;if(cameraUrl)URL.revokeObjectURL(cameraUrl);cameraUrl=url}}}catch(e){}finally{setTimeout(cameraPoll,120)}}
+async function cameraPoll(){try{
+ if(state?.camera.fresh){
+  const detect=$('personBoxes').checked&&state?.detection?.fresh;
+  const options={headers:headers(),signal:AbortSignal.timeout(3000)};
+  let r=await fetch(detect?'/api/camera-detection':'/api/camera',options),annotated=detect;
+  if(!r.ok&&detect){r=await fetch('/api/camera',options);annotated=false}
+  if(r.ok){
+   const url=URL.createObjectURL(await r.blob());
+   $('camera').src=url;if(cameraUrl)URL.revokeObjectURL(cameraUrl);cameraUrl=url;
+   $('cameraViewType').textContent=annotated?'CAM 01 · DETECT':'CAM 01 · LIVE';
+  }
+ }
+ }catch(e){}finally{setTimeout(cameraPoll,120)}}
 setInterval(()=>{const t=new Date().toLocaleString('ko-KR');$('clock').textContent=t;$('cameraClock').textContent=state?.camera.fresh?t:''},1000);
 loadModes();poll();cameraPoll();liveConnect();

@@ -101,3 +101,14 @@ python server.py
 
 실기기 검증: 일반 쇼 → 전체 소등 → YouTube Music 재생 → EQ 101 → 무음 소등 → CCTV URL → 음악 제어. Windows 미디어 API 및 실제 카메라/DMX는 현장 테스트 필요.
 
+
+## CCTV 사람 검출 (Person Detection)
+
+기존 카메라 RTSP/주소/비밀번호 및 자동 운전 설정을 유지한다. 기본 auto는 공식 YOLOX-s ONNX 파일이 설치되어 있으면 OpenCV DNN CPU로 COCO person만 검출하며, 모델이 없으면 기존 HOG/SVM으로 동작한다. 얼굴 인식이나 신원 식별, 추적 ID, 영상 저장/외부 전송은 하지 않는다. 검출 박스 ON은 정확히 검출에 사용된 영상 프레임을 보여주므로 일반 CCTV보다 표시 FPS가 낮을 수 있다. OFF는 원래 실시간 영상으로 돌아가며 인원 감지는 계속된다. 카메라/검출 오류 시 인원수는 미확인이고 자동운전은 기존 상태를 유지한다.
+
+```powershell
+python person_detection.py --download
+python server.py
+````
+
+공식 모델: https://huggingface.co/opencv/opencv_zoo/tree/main/models/object_detection_yolox (Apache-2.0). 다운로드는 SHA256 확인 후 models/에 저장한다. 기존 OpenCV/NumPy 사용, 추가 라이브러리 불필요. config.json의 person_detector는 auto/hog/yolox, person_confidence는 0.2~0.9 (기본 0.45, YOLO만). 모델 오류는 감지 오류로 표시하고 0명으로 처리하지 않는다. GPU 없이 CPU에서 실행하며 성능은 PC와 장면에 따라 달라진다. 야간/원거리/가림 현장 시험 후 자동 운전 ON 권장. 기본 OFF 유지. 207번 등 조명/FFT/AI 음악 코드는 변경하지 않는다.

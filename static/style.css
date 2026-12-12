@@ -20,3 +20,5 @@ footer{margin-top:12px;display:flex;gap:15px;align-items:center;color:#9aa7b4;fo
 .railing .pixel.lit{background:var(--lamp-color);border-color:var(--lamp-color);box-shadow:0 0 8px var(--lamp-color),inset 0 0 3px #fff4}
 .fixture-label{font:9px Consolas,monospace;color:#8e9ca8;line-height:12px}.pixels.stale{opacity:.4}.live-status{font-size:10px;color:var(--sub);min-height:12px}
 canvas.spectrum{display:block;width:100%;height:clamp(105px,13vh,160px);padding:0;background:#10171f;border-radius:3px}
+
+.person-overlay{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:11px;color:var(--sub)}.person-overlay .switch{width:34px;height:20px}.person-overlay .switch:before{width:14px;height:14px}.person-overlay .switch:checked:before{transform:translateX(14px)}#personFps{font-variant-numeric:tabular-nums}
