@@ -7,7 +7,6 @@
   "initial_brightness": 35,
   "camera_url": "",
   "camera_ip": "192.168.1.60",
-  "media_app_filter": "",
   "access_token": "",
   "camera_user": "admin",
   "camera_port": 554,
@@ -22,5 +21,12 @@
   "beat_ai_lead_ms": 40,
   "beat_ai_auto_sync": true,
   "beat_ai_device_delay_ms": 20,
-  "melon_session_id": ""
+  "operation": {
+    "auto": false,
+    "sleep_enabled": true,
+    "wake_delay": 2,
+    "sleep_delay": 60,
+    "mute_sleep": true,
+    "blackout_sleep": true
+  }
 }
