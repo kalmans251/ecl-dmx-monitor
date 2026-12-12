@@ -67,7 +67,10 @@ class NeuralModel:
         # The official Lightning checkpoint includes a Linux PosixPath in
         # training metadata. PurePosixPath works on Windows and has no IO.
         # Scope the exact serialized global alias to this load only.
-        with torch.serialization.safe_globals([(PurePosixPath, "pathlib.PosixPath")]):
+        with torch.serialization.safe_globals([
+            (PurePosixPath, "pathlib.PosixPath"),
+            (PurePosixPath, "pathlib._local.PosixPath"),
+        ]):
             ck=torch.load(str(checkpoint),map_location="cpu",weights_only=True)
         hp=ck["hyper_parameters"]
         if not hp.get("causal_transformer") or not hp.get("causal_convolution"):

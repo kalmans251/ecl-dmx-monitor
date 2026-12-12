@@ -48,7 +48,7 @@ async function navigate(id,url,cmd){
 async function browseTab(cfg,url,cmd){
  let id=cfg.browse;
  if(Number.isInteger(id)&&id!==cfg.player){try{if(!isMusic((await chrome.tabs.get(id)).url))id=null}catch(e){id=null}}else id=null;
- if(!id){check(cmd);const t=await chrome.tabs.create({url:BASE+'/',active:false});id=t.id;await chrome.storage.local.set({browse:id});await sleep(500)}
+ if(!id){check(cmd);const t=await chrome.tabs.create({url,active:false});id=t.id;await chrome.storage.local.set({browse:id});for(let i=0;i<40;i++){check(cmd);try{const loaded=await chrome.tabs.get(id);if(isMusic(loaded.url)&&loaded.status==='complete'){const r=await chrome.tabs.sendMessage(id,{type:'state'});if(r?.ok&&isMusic(r.url))return id}}catch(e){}await sleep(250)}throw Error('목록 탭 로딩 실패: 로그인 또는 네트워크 상태 확인')}
  await navigate(id,url,cmd);return id;
 }
 async function execute(cfg,cmd){
