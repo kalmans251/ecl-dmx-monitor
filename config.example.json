@@ -31,5 +31,10 @@
   },
   "music_learning_enabled": true,
   "music_learning_db": "learning/music_memory.sqlite3",
-  "groove_dmx_fps": 40
+  "groove_dmx_fps": 40,
+  "buffered_audio": false,
+  "audio_delay_ms": 500,
+  "buffer_input_name": "CABLE Output",
+  "buffer_sample_rate": 48000,
+  "buffer_led_lead_ms": 20
 }

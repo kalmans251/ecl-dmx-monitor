@@ -2,6 +2,7 @@ import asyncio, math, threading, time
 import numpy as np
 from rhythm import OnsetDetector, HOP as ONSET_HOP
 from groove import FastGroove,HOP as FAST_HOP
+from audio_delay import open_capture
 
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
 FFT_SIZE=4096
@@ -21,8 +22,11 @@ def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
     return np.array(edges+[end],dtype=np.intp)
 
 class Spectrum:
-    def __init__(self, beat=None):
+    def __init__(self, beat=None,cfg=None):
         self.beat=beat
+        self.cfg=cfg or {};self.buffered=bool(self.cfg.get('buffered_audio',False));self.delay_ms=int(self.cfg.get('audio_delay_ms',500));self.route=None;self.speaker=''
+        if not 300<=self.delay_ms<=1000:raise ValueError('audio_delay_ms 300~1000')
+        if int(self.cfg.get('buffer_sample_rate',48000)) not in (44100,48000):raise ValueError('buffer_sample_rate 44100 or 48000')
         self.onset=OnsetDetector();self.groove=FastGroove()
         self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
         self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
@@ -69,13 +73,19 @@ class Spectrum:
             fresh=time.monotonic()-self.updated<.5
             return {'bands128':self.detail[:] if fresh else [0.]*DISPLAY_BANDS,'sample_rate':self.rate,
                     'level':max(self.levels) if fresh else 0.,'fresh':fresh}
+    def route_state(self):
+        route=self.route
+        return {'enabled':self.buffered,'target_ms':self.delay_ms,'speaker':self.speaker,**(route.state() if route is not None else {'status':'error' if self.buffered and self.error else 'waiting' if self.buffered else 'direct','delay_ms':None})}
+    def source_at(self,now):
+        route=self.route
+        return route.source_at(now) if route is not None else None if self.buffered else now
     def run(self):
         while not self.stop.is_set():
             try:
                 import pyaudiowpatch as p
                 with p.PyAudio() as audio:
-                    d=audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=FAST_HOP
-                    with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
+                    n=FAST_HOP
+                    with open_capture(audio,p,self.cfg,n,self) as (stream,d,rate,channels,route):
                         with self.lock:self.device=d['name'];self.error=''
                         if self.beat is not None:
                             try:self.beat.report_capture(stream.get_input_latency())
@@ -87,6 +97,7 @@ class Spectrum:
                             raw=stream.read(n,exception_on_overflow=False)
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
                             at=time.monotonic()
+                            if route is not None:route.append(raw,at)
                             alignment=self.beat.push(s,rate,at) if self.beat is not None else None
                             memory=getattr(self.beat,'memory',None)
                             self.groove.feed(s,rate,at,alignment,memory)
