@@ -5,6 +5,9 @@ import os
 import subprocess
 import sys
 import time
+import atexit
+import queue
+import threading
 from pathlib import Path
 from melon_media import desktop_check
 
@@ -46,12 +49,78 @@ def parse_result(r):
     if r.returncode: raise RuntimeError(str(result.get("error") or r.stderr or "worker failed")[:800])
     return result
 
+class PersistentWorker:
+    """One serial JSON-lines worker owns all UIA objects; kill on a hard deadline."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.proc=None
+        self.responses=None
+        self.serial=0
+
+    def _stop(self):
+        p=self.proc
+        self.proc=None
+        self.responses=None
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    p.kill()
+                p.wait(timeout=2)
+            except (OSError,subprocess.TimeoutExpired): pass
+            for stream in (p.stdin,p.stdout):
+                try: stream.close()
+                except Exception: pass
+
+    def close(self):
+        with self.lock: self._stop()
+
+    def _start(self):
+        self._stop()
+        p=subprocess.Popen([sys.executable,"-u",str(Path(__file__).resolve()),"--serve-worker"],
+                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                           text=True,encoding="utf-8",errors="replace",bufsize=1,
+                           env={**os.environ,"PYTHONIOENCODING":"utf-8"},
+                           creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        q=queue.Queue()
+        self.proc=p
+        self.responses=q
+        def reader():
+            try:
+                for line in p.stdout:
+                    q.put(line)
+            finally:
+                q.put(None)
+        threading.Thread(target=reader,daemon=True).start()
+
+    def request(self,action=None):
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None: self._start()
+            self.serial+=1
+            ident=self.serial
+            try:
+                self.proc.stdin.write(json.dumps({"id":ident,"action":action})+"\n")
+                self.proc.stdin.flush()
+                line=self.responses.get(timeout=15)
+                if line is None: raise RuntimeError("Melon worker exited")
+                response=json.loads(line)
+                if response.get("id")!=ident: raise RuntimeError("Melon worker response mismatch")
+                if response.get("ok") is not True: raise RuntimeError(str(response.get("error","Melon worker error")))
+                return response["result"]
+            except queue.Empty as e:
+                self._stop()
+                raise RuntimeError("UI Automation 15초 시간 초과 · 실제 재생 확인 필요") from e
+            except (OSError,ValueError,KeyError):
+                self._stop()
+                raise RuntimeError("Melon worker communication failed; no command retry")
+
+_worker=PersistentWorker()
+atexit.register(_worker.close)
+
+def close_worker():
+    _worker.close()
+
 def run_worker(action=None):
-    cmd=[sys.executable,"-u",str(Path(__file__).resolve()),"--worker"]
-    if action: cmd+=["--action",action]
-    r=subprocess.run(cmd,capture_output=True,encoding="utf-8",errors="replace",timeout=15,
-                     env={**os.environ,"PYTHONIOENCODING":"utf-8"},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-    return parse_result(r)
+    return _worker.request(action)
 
 def clean_name(s):
     return " ".join(str(s or "").split()).casefold()
@@ -108,62 +177,173 @@ def find_transport(rows):
             groups.append({x["role"]:x for x in group})
     return groups[0] if len(groups)==1 else {}
 
-def inspect_uia(action=None):
-    state,win,pids=desktop_state(desktop_check())
-    if win is None:
-        if action: raise RuntimeError(state["error"])
-        return state
-    try:
+class TransportCache:
+    def __init__(self):
+        self.win=None
+        self.pids=set()
+        self.root=None
+        self.parent=None
+        self.nodes=[]
+        self.last_discovery=0.
+        self.last_scan=0.
+
+    def clear(self):
+        self.win=None
+        self.pids=set()
+        self.root=None
+        self.parent=None
+        self.nodes=[]
+        self.last_scan=0.
+
+    def fast_window(self):
+        if not self.win: return None
+        import ctypes
+        from ctypes import wintypes as w
+        user=ctypes.WinDLL("user32",use_last_error=True)
+        user.IsWindow.argtypes=[w.HWND]
+        user.IsWindowVisible.argtypes=[w.HWND]
+        user.IsIconic.argtypes=[w.HWND]
+        user.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
+        user.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
+        hwnd=self.win["hwnd"]
+        pid=w.DWORD()
+        if not user.IsWindow(hwnd) or not user.IsWindowVisible(hwnd) or user.IsIconic(hwnd): return None
+        if not user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)) or pid.value!=self.win["pid"]: return None
+        title=ctypes.create_unicode_buffer(512)
+        user.GetWindowTextW(hwnd,title,len(title))
+        if not title.value: return None
+        return {**self.win,"title":title.value}
+
+    def window(self):
+        win=self.fast_window()
+        now=time.monotonic()
+        if win is not None and now-self.last_discovery<15:
+            state,_,_=desktop_state({"processes":[{"exe":"Melon Player.exe","pid":str(p)} for p in self.pids],"windows":[win]})
+            return state,win
+        state,win,pids=desktop_state(desktop_check())
+        self.last_discovery=now
+        if not win or not self.win or (win["hwnd"],win["pid"])!=(self.win["hwnd"],self.win["pid"]):
+            self.clear()
+        self.win=win
+        self.pids=pids
+        return state,win
+
+    def scan(self,nodes):
+        rows=[]
+        for node in nodes:
+            try:
+                el=node.element_info
+                if el.control_type!="Button" or el.process_id not in self.pids: continue
+                name=str(el.name or "")
+                role=transport_role(name)
+                if not role: continue
+                rect=node.rectangle()
+                if not node.is_visible() or rect.width()<=0 or rect.height()<=0: continue
+                try: invoke=bool(node.iface_invoke)
+                except Exception: invoke=False
+                rows.append({"name":name,"role":role,"rect":[rect.left,rect.top,rect.right,rect.bottom],"enabled":bool(node.is_enabled()),"invoke":invoke,"node":node})
+            except Exception: continue
+        return rows
+
+    def remember(self,group):
+        self.nodes=[row["node"] for row in group.values()]
+        self.parent=None
+        # The previously verified transport's parent provides a small search scope
+        # if play/pause is replaced by Chromium rather than renamed in place.
+        try:
+            middle=group.get("play") or group.get("pause")
+            p=middle["node"].parent()
+            if p.element_info.process_id in self.pids:
+                self.parent=p
+        except Exception: pass
+
+    def transport(self,win,action):
+        if self.nodes:
+            rows=self.scan(self.nodes)
+            group=find_transport(rows)
+            if group: return group,rows,"cached"
+        if self.parent is not None:
+            try:
+                rows=self.scan(self.parent.descendants(control_type="Button"))
+                group=find_transport(rows)
+                if group:
+                    self.remember(group)
+                    return group,rows,"parent"
+            except Exception: pass
+        # Failed discovery should not block every subsequent poll.
+        if not action and time.monotonic()-self.last_scan<3:
+            return {},[],"retry_wait"
+        self.last_scan=time.monotonic()
+        self.nodes=[]
+        self.parent=None
         from pywinauto import Desktop
-        root=Desktop(backend="uia").window(handle=win["hwnd"]).wrapper_object()
-        if root.element_info.process_id!=win["pid"]: raise RuntimeError("대상 창 프로세스 불일치")
-        state["backend"]="Melon transport UIA"
-        def scan(nodes):
-            rows=[]
-            for node in nodes:
-                try:
-                    el=node.element_info
-                    if el.control_type!="Button" or el.process_id not in pids: continue
-                    name=str(el.name or "")
-                    role=transport_role(name)
-                    if not role: continue
-                    rect=node.rectangle()
-                    if not node.is_visible() or rect.width()<=0 or rect.height()<=0: continue
-                    try: invoke=bool(node.iface_invoke)
-                    except Exception: invoke=False
-                    rows.append({"name":name,"role":role,"rect":[rect.left,rect.top,rect.right,rect.bottom],"enabled":bool(node.is_enabled()),"invoke":invoke,"node":node})
-                except Exception: continue
-            return rows
-        # Never truncate the chart tree before reaching the right-side transport.
-        rows=scan(root.descendants(control_type="Button"))
+        self.root=Desktop(backend="uia").window(handle=win["hwnd"]).wrapper_object()
+        if self.root.element_info.process_id!=win["pid"]: raise RuntimeError("대상 창 프로세스 불일치")
+        rows=self.scan(self.root.descendants(control_type="Button"))
         group=find_transport(rows)
         if not group:
-            rows=scan(root.descendants())
+            rows=self.scan(self.root.descendants())
             group=find_transport(rows)
-        state["controls"]=[{k:v for k,v in row.items() if k!="node"} for row in (group.values() if group else rows[:50])]
-        state["capabilities"]={k:k in group and group[k]["enabled"] and group[k]["invoke"] for k in ACTIONS}
-        state["control_ready"]=bool(group) and (state["capabilities"]["play"] or state["capabilities"]["pause"])
-        state["transport_found"]=bool(group)
-        if group:
-            state["state"]="PLAYING" if "pause" in group else "PAUSED"
-            state["state_source"]="transport button (inferred)"
-            state["shuffle"]=shuffle_state(group["shuffle_toggle"]["name"])
-            state["repeat"]=repeat_state(group["repeat_toggle"]["name"])
-        else:
-            state["error"]="멜론 창 인식 성공 · 고유 재생 버튼 그룹 미확인"
-        if not action: return state
-        if action in ("play","pause") and group and state["state"]==("PLAYING" if action=="play" else "PAUSED"):
-            return {"accepted":True,"message":"버튼 표시상 이미 요청한 상태입니다.","state":state["state"]}
-        if not state["capabilities"].get(action): raise RuntimeError("멜론 재생 그룹의 활성 버튼을 확인하지 못했습니다.")
-        row=group[action]; target=row["node"]; el=target.element_info
-        if el.process_id not in pids or el.control_type!="Button" or not target.is_enabled() or not target.is_visible() or transport_role(el.name)!=action:
-            raise RuntimeError("재생 버튼 상태 변경")
-        target.iface_invoke.Invoke()
-        return {"accepted":True,"message":"멜론 재생 버튼 호출 완료 · 실제 상태 확인 필요","action":action,"button":row["name"]}
-    except Exception as e:
-        if action: raise
-        state["error"]=f"{type(e).__name__}: {e}"[:800]
-        return state
+        if group: self.remember(group)
+        return group,rows,"discovery"
+
+    def inspect(self,action=None):
+        started=time.monotonic()
+        state,win=self.window()
+        if win is None:
+            if action: raise RuntimeError(state["error"])
+            return state
+        try:
+            state["backend"]="Melon transport UIA · persistent"
+            group,rows,source=self.transport(win,action)
+            state["cache_source"]=source
+            state["controls"]=[{k:v for k,v in row.items() if k!="node"} for row in (group.values() if group else rows[:50])]
+            state["capabilities"]={k:k in group and group[k]["enabled"] and group[k]["invoke"] for k in ACTIONS}
+            state["control_ready"]=bool(group) and (state["capabilities"]["play"] or state["capabilities"]["pause"])
+            state["transport_found"]=bool(group)
+            if group:
+                state["state"]="PLAYING" if "pause" in group else "PAUSED"
+                state["state_source"]="transport button (inferred)"
+                state["shuffle"]=shuffle_state(group["shuffle_toggle"]["name"])
+                state["repeat"]=repeat_state(group["repeat_toggle"]["name"])
+            else:
+                state["error"]="멜론 창 인식 성공 · 고유 재생 버튼 그룹 미확인"
+            state["lookup_ms"]=round((time.monotonic()-started)*1000)
+            if not action: return state
+            if action in ("play","pause") and group and state["state"]==("PLAYING" if action=="play" else "PAUSED"):
+                return {"accepted":True,"message":"버튼 표시상 이미 요청한 상태입니다.","elapsed_ms":round((time.monotonic()-started)*1000),"cache_source":source}
+            if not state["capabilities"].get(action): raise RuntimeError("멜론 재생 그룹의 활성 버튼을 확인하지 못했습니다.")
+            row=group[action];target=row["node"];el=target.element_info
+            if self.fast_window() is None or el.process_id not in self.pids or el.control_type!="Button" or not target.is_enabled() or not target.is_visible() or transport_role(el.name)!=action:
+                raise RuntimeError("재생 버튼 상태 변경")
+            # Never retry an Invoke whose outcome is ambiguous.
+            target.iface_invoke.Invoke()
+            return {"accepted":True,"message":"멜론 재생 버튼 호출 완료 · 실제 상태 확인 필요","action":action,"button":row["name"],"elapsed_ms":round((time.monotonic()-started)*1000),"cache_source":source}
+        except Exception as e:
+            self.nodes=[]
+            self.parent=None
+            if action: raise
+            state["error"]=f"{type(e).__name__}: {e}"[:800]
+            return state
+
+_cache=TransportCache()
+
+def inspect_uia(action=None):
+    return _cache.inspect(action)
+
+def serve_worker():
+    for line in sys.stdin:
+        ident=None
+        try:
+            req=json.loads(line)
+            ident=req["id"]
+            action=req.get("action")
+            if action is not None and action not in ACTIONS: raise ValueError("지원하지 않는 명령")
+            response={"id":ident,"ok":True,"result":inspect_uia(action)}
+        except Exception as e:
+            response={"id":ident,"ok":False,"error":f"{type(e).__name__}: {e}"[:800]}
+        print(json.dumps(response,ensure_ascii=False),flush=True)
+    return 0
 
 def query(configured="",action=None,value=None):
     if sys.platform!="win32": raise RuntimeError("Windows 10/11 전용")
@@ -177,15 +357,17 @@ def query(configured="",action=None,value=None):
 def main():
     p=argparse.ArgumentParser(description="Melon UI Automation read-only diagnostic")
     p.add_argument("--worker",action="store_true",help=argparse.SUPPRESS)
+    p.add_argument("--serve-worker",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--action",choices=sorted(ACTIONS),help=argparse.SUPPRESS)
     p.add_argument("--test-action",choices=sorted(ACTIONS),help="Send one explicit transport command and read status again")
     p.add_argument("--legacy-check",action="store_true",help="Read-only previous PowerShell diagnostic, including stderr")
     args=p.parse_args()
+    if args.serve_worker: return serve_worker()
     if args.worker:
         try: print(json.dumps(inspect_uia(args.action),ensure_ascii=False),flush=True); return 0
         except Exception as e: print(json.dumps({"error":f"{type(e).__name__}: {e}"},ensure_ascii=False),flush=True); return 1
     if args.action: p.error("diagnostic is read-only")
-    print("ECL Melon desktop transport v7",flush=True)
+    print("ECL Melon desktop transport v8",flush=True)
     if args.test_action:
         try:
             print(json.dumps({"command":query(action=args.test_action)},ensure_ascii=False,indent=2),flush=True)

@@ -23,7 +23,7 @@ let mediaBusy=false,mediaFeedback=false;
 async function mediaCommand(action,value){
  if(mediaBusy)return;mediaBusy=true;mediaFeedback=true;
  $('melonMessage').textContent='멜론 명령 처리 중…';renderMedia(state?.media);
- try{const r=await api('/api/media',value===undefined?{action}:{action,value});$('melonMessage').textContent=r.message||'명령 수락'}
+ try{const r=await api('/api/media',value===undefined?{action}:{action,value});$('melonMessage').textContent=(r.message||'명령 수락')+(Number.isFinite(r.elapsed_ms)?' · '+r.elapsed_ms+' ms':'')}
  catch(e){$('melonMessage').textContent=e.message}
  finally{mediaBusy=false;renderMedia(state?.media)}
 }
@@ -42,7 +42,7 @@ function renderMedia(m){
  $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
  $('melonSessions').textContent=(m.backend||'')+' · '+((m.sessions||[]).join(' / ')||'인식된 창 없음');
  $('melonControls').textContent=(m.controls||[]).map(c=>[c.role||c.type,c.name,c.id,c.help,c.invoke?'Invoke':''].filter(Boolean).join(' / ')).join('\n')||'접근성 버튼 정보 없음';
- $('melonCaps').textContent='지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
+ $('melonCaps').textContent=(m.cache_source?'탐색 '+m.cache_source+' · '+(m.lookup_ms??'—')+' ms · ':'')+'지원 명령: '+(Object.entries(m.capabilities||{}).filter(([k,v])=>v).map(([k])=>k).join(', ')||'없음')+(m.error?' · '+m.error:'');
  if(!mediaBusy&&(!m.connected||!mediaFeedback))$('melonMessage').textContent=m.error||m.metadata_warning||'멜론 연결됨 · 제어 버튼으로 실제 동작을 확인하세요.';
  for(const b of document.querySelectorAll('[data-media]')){
   b.disabled=mediaBusy||!m.connected||m.capabilities?.[b.dataset.media]!==true;

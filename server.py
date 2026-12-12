@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
-from melon_desktop import query as melon_query, ALL_ACTIONS as MELON_ACTIONS
+from melon_desktop import query as melon_query, ALL_ACTIONS as MELON_ACTIONS, close_worker as close_melon_worker
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -132,10 +132,11 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'provider':'Melon','connected':False,'capabilities':{},'error':'멜론 세션 확인 중'}; self.media_command_lock=threading.Lock()
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'provider':'Melon','connected':False,'capabilities':{},'error':'멜론 세션 확인 중'}; self.media_command_lock=threading.Lock(); self.media_wake=threading.Event(); self.media_waiting=0; self.media_wait_lock=threading.Lock()
     def poll_media(self):
         while not self.stop.is_set():
-            if self.media_command_lock.acquire(blocking=False):
+            with self.media_wait_lock: waiting=self.media_waiting
+            if not waiting and self.media_command_lock.acquire(blocking=False):
                 try:
                     try: state=melon_query(self.cfg.get('melon_session_id',''))
                     except Exception as e: state={'provider':'Melon','connected':False,'capabilities':{},'error':str(e)[:200]}
@@ -143,19 +144,24 @@ class App:
                     except Exception: pass
                     with self.media_lock: self.media_state=state
                 finally: self.media_command_lock.release()
-            self.stop.wait(3)
+            self.media_wake.wait(.5); self.media_wake.clear()
     def media_command(self,action,value=None):
-        if not self.media_command_lock.acquire(timeout=8):
-            raise RuntimeError('멜론 상태 조회 또는 이전 명령 처리 중입니다. 다시 시도하세요.')
+        with self.media_wait_lock: self.media_waiting+=1
+        acquired=False
         try:
+            acquired=self.media_command_lock.acquire(timeout=4)
+            if not acquired: raise RuntimeError('멜론 초기 탐색 또는 이전 명령 처리 중 · 다시 시도하세요.')
             return melon_query(self.cfg.get('melon_session_id',''),action,value)
-        finally: self.media_command_lock.release()
+        finally:
+            if acquired: self.media_command_lock.release()
+            with self.media_wait_lock: self.media_waiting-=1
+            self.media_wake.set()
     def state(self):
         with self.media_lock: m=self.media_state.copy()
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
         for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
-    def close(self): self.stop.set(); self.audio.stop.set(); self.beat.stop.set(); self.camera.stop.set(); self.engine.close()
+    def close(self): self.stop.set(); self.audio.stop.set(); self.beat.stop.set(); self.camera.stop.set(); self.media_wake.set(); self.engine.close(); close_melon_worker()
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
