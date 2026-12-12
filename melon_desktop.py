@@ -51,7 +51,8 @@ def parse_result(r):
 
 class PersistentWorker:
     """One serial JSON-lines worker owns all UIA objects; kill on a hard deadline."""
-    def __init__(self):
+    def __init__(self,script=None):
+        self.script=Path(script or __file__).resolve()
         self.lock=threading.Lock()
         self.proc=None
         self.responses=None
@@ -76,7 +77,7 @@ class PersistentWorker:
 
     def _start(self):
         self._stop()
-        p=subprocess.Popen([sys.executable,"-u",str(Path(__file__).resolve()),"--serve-worker"],
+        p=subprocess.Popen([sys.executable,"-u",str(self.script),"--serve-worker"],
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                            text=True,encoding="utf-8",errors="replace",bufsize=1,
                            env={**os.environ,"PYTHONIOENCODING":"utf-8"},

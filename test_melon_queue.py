@@ -1,0 +1,21 @@
+import unittest
+from melon_queue import time_values,timeline_pair,row_metadata,inside
+
+class QueueTest(unittest.TestCase):
+    def test_time(self):
+        self.assertEqual(time_values("00:12 02:20"),[12,140])
+        self.assertEqual(time_values("1:02:03"),[3723])
+    def test_pair(self):
+        rows=[{"name":"00:12","rect":[1152,375,1190,393]},{"name":"02:20","rect":[1400,375,1440,393]}]
+        self.assertEqual(timeline_pair(rows,[1152,401,1448,438])[2:],(12,140))
+        self.assertIsNone(timeline_pair(rows[:1],[1152,401,1448,438]))
+    def test_label(self):
+        r=row_metadata("With RESCENE (리센느)",["RESCENE (리센느) 아티스트 채널"])
+        self.assertEqual(r["title"],"With")
+        self.assertEqual(r["artist"],"RESCENE (리센느)")
+        self.assertTrue(row_metadata("With RESCENE (리센느)",[],"With","RESCENE (리센느)")["current"])
+    def test_geometry(self):
+        self.assertTrue(inside([1105,728,1126,749],[1091,497,1456,943]))
+        self.assertFalse(inside([190,733,212,755],[1091,497,1456,943]))
+
+if __name__=="__main__": unittest.main()

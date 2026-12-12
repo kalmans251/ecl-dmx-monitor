@@ -29,18 +29,18 @@ async function mediaCommand(action,value){
 }
 for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>mediaCommand(b.dataset.media);
 $('melonSeek').onchange=()=>mediaCommand('seek',Number($('melonSeek').value));
-let queueItems=[],queueFingerprint='',queuePending=false;
+let queueItems=[],queueFingerprint='',queuePending=false,queueError='재생목록 조회 대기';
 const queueArtCache=new Map();
 function coverSrc(row){return row?.cover&&/^[A-Za-z0-9+/=]+$/.test(row.cover)&&row.cover.length<30000?'data:image/jpeg;base64,'+row.cover:''}
 function currentRow(row,m){const title=m?.title||'',artist=m?.artist||'';if(!title)return false;return row.title===title&&(!artist||row.artist===artist||row.label===title+' '+artist)||row.label===title+' '+artist||row.label===title+' '+artist+' 아티스트 채널'}
 function renderQueue(m){
  const list=$('queueList');
- const key=JSON.stringify([queueItems,m?.title,m?.artist,m?.state]);
+ const key=JSON.stringify([queueItems,queueError,m?.title,m?.artist,m?.state]);
  if(key===queueFingerprint)return;
  queueFingerprint=key;
  const scroll=list.scrollTop;
  list.replaceChildren();
- if(!queueItems.length){const empty=document.createElement('div');empty.className='queue-empty';empty.textContent='멜론에서 재생목록 탭을 열어주세요.';list.append(empty)}
+ if(!queueItems.length){const empty=document.createElement('div');empty.className='queue-empty';empty.textContent=queueError||'재생목록에 곡이 없습니다.';list.append(empty)}
  queueItems.forEach((row,i)=>{
   const active=currentRow(row,m);
   const el=document.createElement('div');el.className='queue-row'+(active?' current':'');el.setAttribute('role','listitem');if(active)el.setAttribute('aria-current','true');
@@ -55,11 +55,11 @@ function renderQueue(m){
 }
 async function queuePoll(){
  if(queuePending)return;queuePending=true;
- try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';$('queueStatus').textContent=r.error||'멜론 재생목록 · 표시 전용';renderQueue(state?.media)}
+ try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';queueError=r.error||'';$('queueStatus').textContent=r.error||('멜론 재생목록 · 앨범 이미지 '+(r.cover_count??0)+'개'+(r.timeline_error?' · 시간 확인 중':''));renderQueue(state?.media)}
  catch(e){$('queueStatus').textContent=e.message}
  finally{queuePending=false}
 }
-$('queueRefresh').onclick=async()=>{try{await api('/api/queue-refresh',{});$('queueStatus').textContent='멜론 목록 갱신 요청';await queuePoll()}catch(e){$('queueStatus').textContent=e.message}};
+$('queueRefresh').onclick=async()=>{try{await api('/api/queue-refresh',{});$('queueStatus').textContent='멜론 목록 갱신 요청 · 조회 중';}catch(e){$('queueStatus').textContent=e.message}};
 $('playToggle').onclick=()=>mediaCommand(state?.media?.state==='PLAYING'?'pause':'play');
 $('eqJump').onclick=()=>$('analysisPanel').scrollIntoView({behavior:'smooth',block:'start'});
 $('settingsJump').onclick=()=>setToken();
