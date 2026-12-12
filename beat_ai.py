@@ -2,7 +2,7 @@
 No model/checkpoint means no AI events. No audio is written to disk.
 """
 from collections import deque
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from statistics import median
 import inspect
 import math
@@ -64,7 +64,11 @@ class NeuralModel:
         if device.startswith("cuda") and not torch.cuda.is_available():
             raise RuntimeError("CUDA 사용 불가: CPU 설정 확인")
         if not Path(checkpoint).is_file(): raise FileNotFoundError("models/beat_this_live.ckpt 가중치 필요")
-        ck=torch.load(str(checkpoint),map_location="cpu",weights_only=True)
+        # The official Lightning checkpoint includes a Linux PosixPath in
+        # training metadata. PurePosixPath works on Windows and has no IO.
+        # Scope the exact serialized global alias to this load only.
+        with torch.serialization.safe_globals([(PurePosixPath, "pathlib.PosixPath")]):
+            ck=torch.load(str(checkpoint),map_location="cpu",weights_only=True)
         hp=ck["hyper_parameters"]
         if not hp.get("causal_transformer") or not hp.get("causal_convolution"):
             raise ValueError("Beat This! Live causal 체크포인트 필요")
