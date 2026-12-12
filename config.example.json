@@ -36,5 +36,6 @@
   "audio_delay_ms": 500,
   "buffer_input_name": "CABLE Output",
   "buffer_sample_rate": 48000,
-  "buffer_led_lead_ms": 20
+  "buffer_led_lead_ms": 20,
+  "eq207_extra_bass": false
 }

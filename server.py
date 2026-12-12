@@ -16,7 +16,7 @@ from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hyb
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',107:'가로 EQ (좌→우)',199:'음악 자동 쇼'}
-MODES={**NAMES,**EQ_NAMES,**AI_NAMES,**RHYTHM_NAMES,**GROOVE_NAMES,HUMAN_MODE:HUMAN_NAME,EQ_GROOVE:'AI 하이브리드 EQ · 정밀 리듬',EQ_LEGACY:'AI 하이브리드 EQ · 기존 207'}
+MODES={**NAMES,**EQ_NAMES,**AI_NAMES,**RHYTHM_NAMES,**GROOVE_NAMES,HUMAN_MODE:HUMAN_NAME,EQ_GROOVE:'AI 하이브리드 EQ · 비트 중심',EQ_LEGACY:'AI 하이브리드 EQ · 기존 207'}
 FAST_MODES=GROOVE_MODES|{HUMAN_MODE,EQ_GROOVE}
 
 def eq_color(mode,x,y,t,bands):
@@ -41,6 +41,7 @@ class Engine(Show):
         super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.output_enabled=True; self.frame_seq=0; self.live_cv=threading.Condition(); self.live_snapshot=None
         self.clock=RhythmClock();self.history=deque(maxlen=160);self.clock_state={'locked':False}
         self.confirmed_beats=deque(maxlen=32);self.confirmed_age=None;self.eq_last_pulse=0.;self.route_identity=None
+        self.eq_extra_bass=bool(cfg.get('eq207_extra_bass',False))
         self.output_lead_ms=int(cfg.get('buffer_led_lead_ms',20))
         if not 0<=self.output_lead_ms<=80:raise ValueError('buffer_led_lead_ms 0~80')
         self.groove_fps=int(cfg.get('groove_dmx_fps',40))
@@ -86,7 +87,9 @@ class Engine(Show):
     def frame(self,mode,t,brightness,order,flip,context=None):
         if mode not in EQ_NAMES and mode not in AI_NAMES and mode not in RHYTHM_NAMES and mode not in FAST_MODES and mode!=EQ_LEGACY:return super().frame(mode,t,brightness,order,flip)
         if context is None:context=self.sample_context()
-        if context is None:return bytes(512)
+        if context is None:
+            self.eq_last_pulse=0.
+            return bytes(512)
         bands,beat,onset,fast,clock=context
         data=bytearray(512)
         active=auto_mode(beat) if mode==299 else mode
@@ -97,7 +100,7 @@ class Engine(Show):
         # In buffered mode use the confirmed source-time beat, not an older
         # snapshot's forecast (which would otherwise add a second accent).
         eqbeat=beat if not self.audio.buffered else {}
-        eqpulse=eq_pulse(eqbeat,fast,clock,self.confirmed_age) if active==EQ_GROOVE and mode==EQ_GROOVE else 0.
+        eqpulse=eq_pulse(eqbeat,fast,clock,self.confirmed_age,self.eq_extra_bass) if active==EQ_GROOVE and mode==EQ_GROOVE else 0.
         self.eq_last_pulse=eqpulse
         for x,base in enumerate(LINE_ADDR):
             for y in range(ROWS):
@@ -140,6 +143,7 @@ class Engine(Show):
                     self.phase+=min(.2,now-last)*self.speed; mode,t,b,order,flip=self.mode,self.phase,self.brightness,self.order,self.flip[:]
                 context=self.sample_context(now)
                 data=bytes(512) if self.sleep_blackout or not self.output_enabled or (self.audio.buffered and context is None and mode>=100) else self.frame(mode,t,b,order,flip,context)
+                if self.sleep_blackout or not self.output_enabled or context is None or mode!=EQ_GROOVE:self.eq_last_pulse=0.
                 try: self.send(data); self.error=None; self.last_send=time.monotonic()
                 except OSError as e: self.error=str(e)
                 self.latest=data
@@ -151,12 +155,13 @@ class Engine(Show):
         with self.tx_lock, self.lock:
             data=self.latest; order=self.order
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
-            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'universe':self.universe,'target_fps':self.groove_fps if self.mode in FAST_MODES else 30,'rhythm_clock':self.clock_state.copy(),'eq207_pulse':round(self.eq_last_pulse,3) if self.mode==EQ_GROOVE and self.output_enabled and not self.sleep_blackout and not self.error else 0.,'buffer_led_lead_ms':self.output_lead_ms,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
+            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'universe':self.universe,'target_fps':self.groove_fps if self.mode in FAST_MODES else 30,'rhythm_clock':self.clock_state.copy(),'eq207_extra_bass':self.eq_extra_bass,'eq207_pulse':round(self.eq_last_pulse,3) if self.mode==EQ_GROOVE and self.output_enabled and not self.sleep_blackout and not self.error else 0.,'buffer_led_lead_ms':self.output_lead_ms,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
-        if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict','beat_auto_sync','output_enabled','onset_sensitivity','buffer_led_lead_ms'}: raise ValueError('잘못된 설정')
+        if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict','beat_auto_sync','output_enabled','onset_sensitivity','buffer_led_lead_ms','eq207_extra_bass'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3),'onset_sensitivity':(.5,2)}
         for k,(lo,hi) in limits.items():
             if k in p and (type(p[k]) not in (int,float) or not math.isfinite(p[k]) or not lo<=p[k]<=hi): raise ValueError(k+' 범위 오류')
+        if 'eq207_extra_bass' in p and type(p['eq207_extra_bass']) is not bool:raise ValueError('207 반박자 설정 오류')
         if 'buffer_led_lead_ms' in p and (type(p['buffer_led_lead_ms']) is not int or not 0<=p['buffer_led_lead_ms']<=80):raise ValueError('LED 선행 0~80 ms')
         if 'beat_lead_ms' in p and (type(p['beat_lead_ms']) is not int or not -100<=p['beat_lead_ms']<=150): raise ValueError('AI 타이밍 -100~150 ms')
         if 'beat_predict' in p and type(p['beat_predict']) is not bool: raise ValueError('AI 예측 설정 오류')
@@ -165,6 +170,7 @@ class Engine(Show):
         if 'mode' in p and (type(p['mode']) is not int or p['mode'] not in MODES): raise ValueError('모드 오류')
         if 'output_enabled' in p and type(p['output_enabled']) is not bool: raise ValueError('출력 설정 오류')
         with self.tx_lock,self.lock:
+            if 'eq207_extra_bass' in p:self.eq_extra_bass=p['eq207_extra_bass']
             if 'buffer_led_lead_ms' in p:self.output_lead_ms=p['buffer_led_lead_ms']
             if 'output_enabled' in p: self.output_enabled=p['output_enabled']
             if 'mode' in p: self.mode=p['mode']; self.phase=0.

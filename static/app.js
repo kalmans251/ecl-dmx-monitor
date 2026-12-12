@@ -58,6 +58,7 @@ function renderRhythm(r){
 $('grooveMode').onclick=()=>control({mode:220});
 $('humanMode').onclick=()=>control({mode:221});
 $('eqGrooveMode').onclick=()=>control({mode:207});
+$('eqExtraBass').onchange=()=>control({eq207_extra_bass:$('eqExtraBass').checked});
 $('bufferLead').oninput=()=>$('bufferLeadValue').textContent=$('bufferLead').value+' ms';
 $('bufferLead').onchange=()=>control({buffer_led_lead_ms:+$('bufferLead').value});
 function renderClock(s){const c=s.rhythm_clock||{},r=s.audio_route||{};status('clockLock',c.locked?(c.holdover?'HOLDOVER':'LOCKED'):'LISTENING',!!c.locked);$('clockTempo').textContent=(c.bpm??'—')+' BPM';$('clockPhase').value=c.phase||0;status('routeStatus',r.enabled?(r.status==='playing'?'BUFFER PLAYING':r.status==='error'?'ROUTE ERROR':'BUFFER WAIT'):'DIRECT',r.status==='playing');$('routeDelay').textContent=r.delay_ms==null?'— ms':r.delay_ms+' ms';$('routeDrops').textContent=r.enabled?'재버퍼 '+((r.underruns||0)+(r.overruns||0)):' ' ;$('routeInfo').textContent=r.enabled?(s.audio?.error||('목표 '+r.target_ms+' ms · '+(r.speaker||'스피커 연결 대기')+(r.clock_estimated?' · DAC 시간 추정':''))):'기본 WASAPI · 207/221 모드는 버퍼 없이도 사용 가능';$('bufferLead').disabled=!r.enabled;if(!busy&&document.activeElement!==$('bufferLead')){$('bufferLead').value=s.buffer_led_lead_ms??20;$('bufferLeadValue').textContent=$('bufferLead').value+' ms'}}
@@ -171,6 +172,7 @@ async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
  renderBeat(s.beat_ai);renderOperation(s);renderLearning(s.learning,s.beat_ai);renderClock(s);
+ if(!busy)$('eqExtraBass').checked=!!s.eq207_extra_bass;
  if(!busy&&s.rhythm&&document.activeElement!==$('onsetSensitivity')){$('onsetSensitivity').value=s.rhythm.sensitivity;$('onsetSensitivityValue').textContent=s.rhythm.sensitivity.toFixed(1)+'×'}
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
  $('volume').disabled=s.output.volume==null;
