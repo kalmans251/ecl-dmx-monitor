@@ -13,6 +13,7 @@ class Test(unittest.TestCase):
     def tearDown(self): self.e.close()
     def test_youtube_music_requests(self):
         self.assertEqual(validate_request({'chart':'charts','action':'shuffle'}),('charts','shuffle'))
+        self.assertEqual(validate_request({'chart':'charts','action':'current'}),('charts','current'))
         self.assertTrue(all(allowed_page(url) for _,url in CHARTS.values()))
         self.assertFalse(allowed_page('https://music.youtube.com.example.org/'))
         self.assertEqual(music_link('https://music.youtube.com/playlist?list=PLexample&si=abc'),'https://music.youtube.com/playlist?list=PLexample')

@@ -15,7 +15,7 @@ CHARTS={
     "home":("추천 믹스", BASE+"/"),
     "library":("보관함", BASE+"/library"),
 }
-ACTIONS={"open","list","search","track","all","shuffle","playlist"}
+ACTIONS={"open","list","search","track","all","shuffle","playlist","current"}
 MEDIA_ACTIONS={"play","pause","next","previous","shuffle_on","shuffle_off","shuffle_toggle","repeat_all","repeat_one","repeat_off","repeat_toggle"}
 ID=re.compile(r"[A-Za-z0-9_-]{1,150}\Z")
 TOKEN=re.compile(r"[0-9a-f]{32}\Z")
@@ -96,7 +96,7 @@ def bridge_token(root):
 def clean_state(data):
     if not isinstance(data,dict): return {"error":"YouTube Music 탭 연결 대기"}
     out={"app":"YouTube Music"}
-    for k in ("title","artist","album","error"):
+    for k in ("title","artist","album","error","playlist_title"):
         v=data.get(k)
         if isinstance(v,str): out[k]=v[:200]
     out["tab_ready"]=data.get("tab_ready") is True or ("tab_ready" not in data and not out.get("error"))
@@ -106,6 +106,7 @@ def clean_state(data):
         out[k]=float(v) if type(v) in (int,float) and math.isfinite(v) and 0<=v<=864000 else 0
     caps=data.get("capabilities")
     out["capabilities"]={k:isinstance(caps,dict) and caps.get(k) is True for k in MEDIA_ACTIONS}
+    out["page_type"]=data.get("page_type") if data.get("page_type") in ("playlist","watch","other") else None
     out["shuffle"]=data.get("shuffle") if type(data.get("shuffle")) is bool else None
     out["repeat"]=data.get("repeat") if data.get("repeat") in ("off","all","one") else None
     return out
@@ -169,6 +170,9 @@ class YouTubeMusic:
         chart,action=validate_request(data); name,url=CHARTS[chart]
         if not self.request_lock.acquire(blocking=False): raise RuntimeError("이전 음악 명령 처리 중")
         try:
+            if action=="current":
+                result=self._request({"action":"current"})
+                return {"chart":chart,"name":"현재 재생 탭","status":"connected","message":str(result.get("message","음악 탭 연결"))[:200]}
             if action in ("list","search","playlist","open"):
                 if action=="search": url=BASE+"/search?"+urlencode({"q":data["query"].strip()}); name="검색 결과"
                 elif action=="playlist": url=music_link(data["url"]); name="선택한 재생목록"

@@ -26,7 +26,7 @@ const labels={
 };
 const iconNames={next:/skip[-_: ]?next|next[-_: ]?track/i,previous:/skip[-_: ]?previous|previous[-_: ]?track/i,shuffle:/shuffle/i,repeat:/repeat/i};
 const mediaElement=()=>document.querySelector('video.html5-main-video')||document.querySelector('video')||document.querySelector('audio');
-const clickSelector='button,tp-yt-paper-icon-button,yt-icon-button,yt-button-shape,[role="button"],a[role="button"]';
+const clickSelector='button,tp-yt-paper-icon-button,paper-icon-button,yt-icon-button,yt-button-shape,[role="button"],a[role="button"]';
 function deepRoots(root){
  const roots=[root];
  for(let i=0;i<roots.length&&i<80;i++){
@@ -52,6 +52,12 @@ function target(el){
  return eligible(el)&&el.matches('yt-icon-button,tp-yt-paper-icon-button')?el:null;
 }
 function controlButton(action){
+ // The player bar uses custom clickable hosts. Prefer their exact selectors,
+ // including the scoped class pattern used by the public YouTube Music UI.
+ const exact={next:'.next-button.ytmusic-player-bar,ytmusic-player-bar #left-controls .next-button',previous:'.previous-button.ytmusic-player-bar,ytmusic-player-bar #left-controls .previous-button',shuffle:'ytmusic-player-bar #right-controls .shuffle,ytmusic-player-bar #left-controls .shuffle',repeat:'ytmusic-player-bar #right-controls .repeat,ytmusic-player-bar #left-controls .repeat'};
+ if(exact[action])for(const el of document.querySelectorAll(exact[action])){
+   if(eligible(el)&&typeof el.click==='function')return el;
+ }
  // Limit matching to actual player controls; never select playlist-header shuffle
  // or unrelated navigation buttons.
  const scopes=[...document.querySelectorAll('ytmusic-player-bar,#player-bar,ytmusic-player-page #player-controls,ytmusic-player-page #player-bar,ytmusic-player-page ytmusic-player-controls,ytmusic-player-page .player-controls')];
@@ -60,6 +66,7 @@ function controlButton(action){
    for(const selector of CONTROL[action]||[]){
      for(const root of roots)for(const el of root.querySelectorAll(selector)){
        const b=target(el);if(b)return b;
+       if(eligible(el)&&typeof el.click==='function'&&el.matches('.next-button,.previous-button,.shuffle,.repeat,#next-button,#previous-button,#shuffle-button,#repeat-button'))return el;
      }
    }
    if(!labels[action])continue;
@@ -100,7 +107,7 @@ function shuffleMode(el){
  }
  const bar=document.querySelector(BAR);
  // Current player-bar convention: boolean shuffle-on is present when enabled.
- if(bar&&el.closest(BAR))return bar.hasAttribute('shuffle-on');
+ if(bar&&(el.closest(BAR)||el.getRootNode()?.host?.closest(BAR)))return bar.hasAttribute('shuffle-on');
  return null;
 }
 function repeatMode(el){
@@ -125,9 +132,11 @@ function state(){
  cap.shuffle_on=cap.shuffle_off=!!sh&&shuffle!==null;
  cap.repeat_all=cap.repeat_one=cap.repeat_off=!!rep&&repeat!==null;
  const title=md?.title||text(bar?.querySelector('.title'));
+ const pageType=location.pathname==='/playlist'?'playlist':location.pathname==='/watch'?'watch':'other';
+ const playlistTitle=pageType==='playlist'?text(document.querySelector('ytmusic-responsive-header-renderer .title,ytmusic-detail-header-renderer .title')).slice(0,150):'';
  return {title,artist:md?.artist||text(bar?.querySelector('.byline')),album:md?.album||'',
  state:document.querySelector('.ad-showing')?'AD':!v||(!title&&!v.currentSrc)?'UNKNOWN':v.paused?'PAUSED':v.readyState<3?'BUFFERING':'PLAYING',
- position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,capabilities:cap,shuffle,repeat};
+ position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,capabilities:cap,shuffle,repeat,page_type:pageType,playlist_title:playlistTitle};
 }
 function check(expires){if(!Number.isFinite(expires)||Date.now()/1000>=expires)throw Error('명령 만료: 실제 재생 상태를 확인하세요')}
 async function waitFor(fn,expires,ms=6500){const until=Date.now()+ms;do{check(expires);const result=fn();if(result)return result;await sleep(200)}while(Date.now()<until);throw Error('공식 페이지 요소를 찾지 못했습니다')}

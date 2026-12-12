@@ -65,6 +65,18 @@ async function browseTab(cfg,url,cmd){
 }
 async function execute(cfg,cmd){
  check(cmd);
+ if(cmd.action==='current'){
+   const tabs=await chrome.tabs.query({url:BASE+'/*'});
+   const audible=tabs.filter(t=>t.audible);
+   const candidates=audible.length?audible:tabs;
+   if(candidates.length!==1)throw Error(candidates.length?'재생 대상이 여러 탭입니다. 원하는 탭에서만 음악을 재생하거나 확장 팝업에서 지정하세요':'YouTube Music 탭을 먼저 열어주세요');
+   const selected=candidates[0].id;
+   const snapshot=await tabState(selected);check(cmd);
+   if(snapshot.error)throw Error(snapshot.error);
+   const update={player:selected};if(cfg.browse===selected)update.browse=null;
+   await chrome.storage.local.set(update);
+   return {ok:true,state:snapshot,message:'현재 음악 탭 연결 완료 · 재생목록 유지'};
+ }
  if(cmd.action==='transport'){
    const valid=['play','pause','next','previous','shuffle_on','shuffle_off','shuffle_toggle','repeat_all','repeat_one','repeat_off','repeat_toggle'];
    if(!valid.includes(cmd.media))throw Error('지원하지 않는 명령');
@@ -114,7 +126,7 @@ async function pump(allowOpen=false){
    const r=await bridge(cfg,'poll',{state:{...snapshot,tab_ready:!snapshot.error}});
    if(!r.command)return;
    let result;
-   try{if(!Number.isInteger(cfg.player))throw Error('음악 탭 자동 연결 대기 또는 여러 탭 존재: 확장 팝업에서 재생 탭 지정');result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
+   try{if(r.command.action!=='current'&&!Number.isInteger(cfg.player))throw Error('음악 탭 자동 연결 대기 또는 여러 탭 존재: 확장 팝업에서 재생 탭 지정');result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
    catch(e){result={ok:false,error:String(e.message||e).slice(0,200)}}
    // Never retry playback commands. A late completion can be rejected by server.
    await bridge(cfg,'complete',{id:r.command.id,result});
