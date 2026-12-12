@@ -5,31 +5,28 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
-from melon import validate_request, allowed_page, CHARTS, normalize_rows, cover_url
+from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link
 class Test(unittest.TestCase):
     def setUp(self):
         self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
     def tearDown(self): self.e.close()
-    def test_melon_requests(self):
-        self.assertEqual(validate_request({'chart':'top100','action':'shuffle'}),('top100','shuffle'))
-        for chart in CHARTS:
-            self.assertTrue(allowed_page(CHARTS[chart][1]))
-        for data in ({'chart':'other','action':'open'},{'chart':'my','action':'all'},{'chart':[],'action':'all'},{'chart':'top100','action':'click','url':'https://example.com'}):
+    def test_youtube_music_requests(self):
+        self.assertEqual(validate_request({'chart':'charts','action':'shuffle'}),('charts','shuffle'))
+        self.assertTrue(all(allowed_page(url) for _,url in CHARTS.values()))
+        self.assertFalse(allowed_page('https://music.youtube.com.example.org/'))
+        self.assertEqual(music_link('https://music.youtube.com/playlist?list=PLexample&si=abc'),'https://music.youtube.com/playlist?list=PLexample')
+        self.assertEqual(music_link('/watch?v=abcdefghijk'),'https://music.youtube.com/watch?v=abcdefghijk')
+        self.assertEqual(music_link('https://example.com/watch?v=abcdefghijk'),'')
+        self.assertEqual(music_link('https://music.youtube.com/watch?v=bad'),'')
+        for data in ({'chart':'other','action':'open'},{'chart':'charts','action':'playlist','url':'https://example.com'},{'chart':'charts','action':'track','song_id':'bad','catalog':'a'*32},{'chart':'charts','action':'search','query':' '}):
             with self.assertRaises(ValueError): validate_request(data)
-        self.assertFalse(allowed_page('https://www.melon.com.example.org/chart/'))
     def test_catalog(self):
-        catalog='a'*32
-        self.assertEqual(validate_request({'chart':'top100','action':'track','song_id':'123','catalog':catalog}),('top100','track'))
-        self.assertEqual(validate_request({'chart':'top100','action':'search','query':'가수'}),('top100','search'))
-        for data in ({'chart':'top100','action':'track','song_id':'1;2','catalog':catalog},{'chart':'top100','action':'track','song_id':'123','catalog':'bad'},{'chart':'top100','action':'search','query':' '}):
-            with self.assertRaises(ValueError): validate_request(data)
-        rows=[{'song_id':'123','title':'곡','artist':'가수','rank':'1','cover':'https://cdnimg.melon.co.kr/a.jpg','playable':True},{'song_id':'123','title':'중복'},{'song_id':'bad','title':'잘못된 ID'}]
+        rows=[{'href':'/watch?v=abcdefghijk','title':'곡','cover':'https://i.ytimg.com/a.jpg'},{'href':'/watch?v=abcdefghijk','title':'중복'},{'href':'/playlist?list=PLtest','title':'목록'},{'href':'https://example.com','title':'잘못된 주소'}]
         songs=normalize_rows(rows)
-        self.assertEqual(len(songs),1)
-        self.assertEqual(songs[0]['rank'],1)
-        self.assertTrue(songs[0]['playable'])
-        self.assertEqual(cover_url('https://cdnimg.melon.co.kr.example.org/a.jpg'),'')
-        self.assertEqual(cover_url('javascript:alert(1)'),'')
+        self.assertEqual(len(songs),2)
+        self.assertEqual([s['kind'] for s in songs],['track','playlist'])
+        self.assertEqual(validate_request({'chart':'charts','action':'track','song_id':songs[0]['song_id'],'catalog':'a'*32}),('charts','track'))
+        self.assertEqual(cover_url('https://i.ytimg.com.example.org/a.jpg'),'')
     def test_camera_url(self):
         cfg=self.cfg.copy()
         self.assertEqual(camera_url(cfg,{}),'')

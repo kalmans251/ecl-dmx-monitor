@@ -3,9 +3,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
-from audio import Spectrum, media, volume
+from audio import Spectrum, volume
 from camera_config import configure_camera
-from melon import MelonBrowser, CHARTS
+from ytmusic import YouTubeMusic, CHARTS
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',199:'음악 자동 쇼'}
@@ -109,10 +109,10 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.audio=Spectrum(); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.melon=MelonBrowser(ROOT/'.melon-profile')
+        self.cfg=cfg; self.audio=Spectrum(); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-profile')
     def poll_media(self):
         while not self.stop.is_set():
-            try: state=asyncio.run(asyncio.wait_for(media(app_filter=self.cfg['media_app_filter']),3))
+            try: state=self.music.state()
             except Exception as e: state={'error':str(e)[:150]}
             try: state['volume']=volume()
             except Exception: pass
@@ -123,7 +123,7 @@ class App:
         return {**self.engine.state(),'audio':self.audio.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
         for target in (self.engine.run,self.audio.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
-    def close(self): self.stop.set(); self.audio.stop.set(); self.camera.stop.set(); self.melon.close(); self.engine.close()
+    def close(self): self.stop.set(); self.audio.stop.set(); self.camera.stop.set(); self.music.close(); self.engine.close()
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
@@ -159,11 +159,11 @@ def handler(app):
                 if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError('JSON 요청 필요')
                 p=json.loads(self.rfile.read(n)); path=urlsplit(self.path).path
                 if path=='/api/control': app.engine.apply(p)
-                elif path=='/api/melon':
-                    return self.reply(200,app.melon.submit(p))
+                elif path=='/api/music':
+                    return self.reply(200,app.music.submit(p))
                 elif path=='/api/media':
                     if not isinstance(p,dict) or set(p)!={'action'} or p['action'] not in ('play','pause','next','previous','shuffle_on','shuffle_off','repeat_all','repeat_off'): raise ValueError('미디어 명령 오류')
-                    state=asyncio.run(asyncio.wait_for(media(p['action'],app.cfg['media_app_filter']),4))
+                    state=app.music.transport(p['action'])
                     with app.media_lock: app.media_state=state
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
