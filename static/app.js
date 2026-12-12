@@ -55,6 +55,8 @@ function renderRhythm(r){
  $('rhythmMemory').textContent='기억 보정 '+(r?.memory_hits||0)+'회';
  $('rhythmPhase').textContent=r?.fresh&&r.pulse?.some(v=>v>.05)?r.phase||'ONSET':'대기';
 }
+$('grooveMode').onclick=()=>control({mode:220});
+function renderGroove(g){const c=g?.counts||[0,0,0];$('grooveHits').textContent=c.join(' / ');$('groovePhase').textContent=g?.fresh&&g.ages?.some(a=>a!=null&&a<.12)?g.phase||'FREE':'대기'}
 function renderLive(){
  drawPending=false;const f=latestFrame;if(!f)return;
  for(let x=0;x<10;x++)for(let y=0;y<5;y++){
@@ -70,7 +72,7 @@ function renderLive(){
  const rate=f.fft?.sample_rate||0,level=Math.round(100*(f.fft?.level||0));
  $('fftRate').textContent='128 BAND'+(rate?' · '+(rate/1000).toFixed(1)+' kHz':'');
  $('audioLevel').textContent=level+'%';$('levelMeter').value=level;
- renderPulse(f.beat);renderRhythm(f.rhythm);
+ renderPulse(f.beat);renderRhythm(f.rhythm);renderGroove(f.groove);
  $('liveStatus').textContent=f.simulated?'시뮬레이션 프레임':f.send_error?'DMX 송신 오류 · 계산 프레임':'실제 DMX 송신 프레임';
 }
 function acceptLive(f){
@@ -104,7 +106,7 @@ setInterval(()=>{
  $('liveRate').textContent=lastLiveAt&&now-lastLiveAt<1500?(received/Math.max(.1,elapsed)).toFixed(1)+' FPS':'연결 대기';
  received=0;rateSince=now;
  if(!lastLiveAt||now-lastLiveAt>1500){
-  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);renderRhythm(null);
+  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);renderRhythm(null);renderGroove(null);
  }else $('pixels').classList.remove('stale');
 },1000);
 

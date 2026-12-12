@@ -30,5 +30,6 @@
     "blackout_sleep": true
   },
   "music_learning_enabled": true,
-  "music_learning_db": "learning/music_memory.sqlite3"
+  "music_learning_db": "learning/music_memory.sqlite3",
+  "groove_dmx_fps": 40
 }

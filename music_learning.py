@@ -157,7 +157,7 @@ class MusicMemory:
         if probability>=.75:self.enqueue(("beat",generation,source,float(probability),bool(downbeat)))
 
     def onset(self,generation,source,group,strength):
-        if group in (0,1,2) and .35<=strength<=1.:
+        if group in (0,1,2,3,4,5) and .30<=strength<=1.:
             self.enqueue(("onset",generation,float(source),int(group),float(strength)))
 
     def onset_hint(self,generation,source,group,strength):
