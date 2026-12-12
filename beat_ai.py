@@ -181,8 +181,6 @@ class BeatTracker:
         if not -100<=self.lead_ms<=150: raise ValueError("beat_ai_lead_ms -100~150")
         if not .5<=self.threshold<=.95: raise ValueError("beat_ai_threshold 0.5~0.95")
         self.factory=factory or NeuralModel
-        self.memory=None
-        self.memory_support=0
         self.lock=threading.Lock(); self.stop=threading.Event(); self.parts=deque()
         self.rate=0; self.size=0; self.total=0; self.generation=0
         self.end_at=0.; self.last_loud=0.; self.last_infer=0.; self.last_event=0.; self.last_source=None; self.confirmed_at=0.
@@ -196,7 +194,6 @@ class BeatTracker:
         self.last_loud=self.last_infer=self.last_event=0.; self.last_source=None; self.confirmed_at=0.
         self.count=self.bars=0; self.beat_in_bar=None; self.downbeat=False
         self.intervals.clear(); self.bpm=None; self.beat_probability=self.downbeat_probability=0.; self.lag_ms=None
-        self.memory_support=0
     def invalidate(self):
         with self.lock: self._reset(); self.end_at=0.
     def push(self,samples,rate,at=None):
@@ -210,12 +207,9 @@ class BeatTracker:
                 self._reset(); self.rate=rate
             self.end_at=at
             if loud: self.last_loud=at
-            start=self.total; generation=self.generation
             self.parts.append(x.copy()); self.total+=len(x); self.size+=len(x)
             while len(self.parts)>1 and self.size-len(self.parts[0])>=3*rate:
                 self.size-=len(self.parts.popleft())
-        if self.memory is not None:self.memory.audio(x,rate,generation,start)
-        return generation,start
     def snapshot(self):
         with self.lock:
             now=time.monotonic()
@@ -241,10 +235,6 @@ class BeatTracker:
 
     def _schedule(self):
         period=stable_period(self.intervals) if self.predict_enabled else None
-        self.memory_support=0
-        if period is not None and self.memory is not None and self.last_source is not None and self.beat_probability>=.75:
-            hint=self.memory.period_hint(self.generation,self.last_source,period)
-            if hint is not None:period,self.memory_support=hint
         if period is None or not self.phase_at:
             self.next_at=self.next_expected=self.next_period=self.scheduled_lead=None
             return
@@ -280,7 +270,7 @@ class BeatTracker:
                     "auto_sync":self.auto_sync,"effective_lead_ms":self.scheduled_lead if next_at is not None else self.effective_lead(),
                     "phase_error_ms":self.phase_error_ms if fresh else None,
                     "prediction_locked":next_at is not None,"visual_predicted":predicted,"visual_age_ms":age,
-                    "visual_count":count,"confirmed_age_ms":round((now-self.confirmed_at)*1000,1) if fresh and self.confirmed_at else None,"memory_support":self.memory_support if fresh and next_at is not None else 0}
+                    "visual_count":count}
     def accept(self,peaks,rate,generation,end,end_at,length,now,elapsed):
         with self.lock:
             if generation!=self.generation or now-self.last_loud>.25 or now-self.end_at>.35: return
@@ -312,9 +302,8 @@ class BeatTracker:
                 already_lit=scheduled is not None and 0<=now-scheduled<.22
                 self.last_event=scheduled if scheduled is not None and (matched or already_lit) else now
                 self.count+=1
-                self.beat_probability=b; self.downbeat_probability=d
-                if self.memory is not None:self.memory.beat(generation,source,b,down)
                 self._schedule()
+                self.beat_probability=b; self.downbeat_probability=d
                 self.downbeat=down; self.lag_ms=round(lag*1000,1)
                 if down: self.bars+=1; self.beat_in_bar=1
                 elif self.beat_in_bar is not None: self.beat_in_bar+=1

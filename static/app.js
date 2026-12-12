@@ -48,21 +48,6 @@ function renderPulse(a){
  $('aiPulse').textContent=pulse?(a.visual_predicted?'PREDICTED':a.downbeat?'DOWNBEAT':'BEAT'):'BEAT WAIT';
  $('aiPulse').classList.toggle('beat-active',!!pulse);
 }
-const rhythmCells=['SUB','KICK','BASS','MID','ATTACK','HIGH'].map(n=>{const e=document.createElement('div');e.className='rhythm-cell';const name=document.createElement('span');name.textContent=n;const fill=document.createElement('i');e.append(name,fill);$('rhythmBands').append(e);return {e,fill}});
-function renderRhythm(r){
- const bands=r?.bands||[];rhythmCells.forEach(({e,fill},i)=>{const v=Number(bands[i])||0;fill.style.width=(100*v)+'%';e.classList.toggle('hit',v>.12)});
- const c=r?.group_counts||[0,0,0];$('rhythmCounts').textContent='저음 '+c[0]+' · 중음 '+c[1]+' · 고음 '+c[2];
- $('rhythmMemory').textContent='기억 보정 '+(r?.memory_hits||0)+'회';
- $('rhythmPhase').textContent=r?.fresh&&r.pulse?.some(v=>v>.05)?r.phase||'ONSET':'대기';
-}
-$('grooveMode').onclick=()=>control({mode:220});
-$('humanMode').onclick=()=>control({mode:221});
-$('eqGrooveMode').onclick=()=>control({mode:207});
-$('eqExtraBass').onchange=()=>control({eq207_extra_bass:$('eqExtraBass').checked});
-$('bufferLead').oninput=()=>$('bufferLeadValue').textContent=$('bufferLead').value+' ms';
-$('bufferLead').onchange=()=>control({buffer_led_lead_ms:+$('bufferLead').value});
-function renderClock(s){const c=s.rhythm_clock||{},r=s.audio_route||{};status('clockLock',c.locked?(c.holdover?'HOLDOVER':'LOCKED'):'LISTENING',!!c.locked);$('clockTempo').textContent=(c.bpm??'—')+' BPM';$('clockPhase').value=c.phase||0;status('routeStatus',r.enabled?(r.status==='playing'?'BUFFER PLAYING':r.status==='error'?'ROUTE ERROR':'BUFFER WAIT'):'DIRECT',r.status==='playing');$('routeDelay').textContent=r.delay_ms==null?'— ms':r.delay_ms+' ms';$('routeDrops').textContent=r.enabled?'재버퍼 '+((r.underruns||0)+(r.overruns||0)):' ' ;$('routeInfo').textContent=r.enabled?(s.audio?.error||('목표 '+r.target_ms+' ms · '+(r.speaker||'스피커 연결 대기')+(r.clock_estimated?' · DAC 시간 추정':''))):'기본 WASAPI · 207/221 모드는 버퍼 없이도 사용 가능';$('bufferLead').disabled=!r.enabled;if(!busy&&document.activeElement!==$('bufferLead')){$('bufferLead').value=s.buffer_led_lead_ms??20;$('bufferLeadValue').textContent=$('bufferLead').value+' ms'}}
-function renderGroove(g){const c=g?.counts||[0,0,0];$('grooveHits').textContent=c.join(' / ');$('groovePhase').textContent=g?.fresh&&g.ages?.some(a=>a!=null&&a<.12)?g.phase||'FREE':'대기'}
 function renderLive(){
  drawPending=false;const f=latestFrame;if(!f)return;
  for(let x=0;x<10;x++)for(let y=0;y<5;y++){
@@ -78,7 +63,7 @@ function renderLive(){
  const rate=f.fft?.sample_rate||0,level=Math.round(100*(f.fft?.level||0));
  $('fftRate').textContent='128 BAND'+(rate?' · '+(rate/1000).toFixed(1)+' kHz':'');
  $('audioLevel').textContent=level+'%';$('levelMeter').value=level;
- renderPulse(f.beat);renderRhythm(f.rhythm);renderGroove(f.groove);
+ renderPulse(f.beat);
  $('liveStatus').textContent=f.simulated?'시뮬레이션 프레임':f.send_error?'DMX 송신 오류 · 계산 프레임':'실제 DMX 송신 프레임';
 }
 function acceptLive(f){
@@ -112,7 +97,7 @@ setInterval(()=>{
  $('liveRate').textContent=lastLiveAt&&now-lastLiveAt<1500?(received/Math.max(.1,elapsed)).toFixed(1)+' FPS':'연결 대기';
  received=0;rateSince=now;
  if(!lastLiveAt||now-lastLiveAt>1500){
-  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);renderRhythm(null);renderGroove(null);
+  $('liveStatus').textContent='실시간 프레임 수신 대기';$('pixels').classList.add('stale');fftValues=Array(128).fill(0);drawFFT();renderPulse(null);
  }else $('pixels').classList.remove('stale');
 },1000);
 
@@ -146,21 +131,6 @@ function renderOperation(s){
  status('opAudio',a.muted===true?'음소거':a.muted===false?'음소거 해제':'미확인',a.muted===false);
  if(!opBusy){for(const [id,key] of Object.entries(opFields)){const el=$(id);if(document.activeElement===el)continue;if(el.type==='checkbox')el.checked=!!o[key];else{if(![...el.options].some(x=>+x.value===o[key]))el.add(new Option(o[key],o[key]));el.value=o[key]}}}
 }
-$('onsetSensitivity').oninput=()=>$('onsetSensitivityValue').textContent=(+$('onsetSensitivity').value).toFixed(1)+'×';
-$('onsetSensitivity').onchange=()=>control({onset_sensitivity:+$('onsetSensitivity').value});
-let learnBusy=false;
-$('learnEnabled').onchange=async()=>{learnBusy=true;try{await api('/api/learning',{enabled:$('learnEnabled').checked});msg('음악 학습 설정 적용')}catch(e){msg(e.message)}finally{learnBusy=false}};
-function renderLearning(l,a){
- if(!l)return;
- if(!learnBusy)$('learnEnabled').checked=!!l.enabled;
- $('learnProfiles').textContent=l.profiles||0;$('learnSessions').textContent=l.sessions||0;
- $('learnObservations').textContent=l.observations||0;$('learnOnsets').textContent='타격음 기록 '+(l.onsets||0)+'개';
- $('learnTrack').textContent=l.profile==null?'음향 지문 식별 대기':'PROFILE-'+String(l.profile).padStart(4,'0');
- $('learnMatches').textContent='일치 앵커 '+(l.matches||0);$('learnApplied').textContent='보정 '+(l.applied||0)+'회';
- const applied=a?.memory_support>=2&&l.enabled&&l.mode==='MEMORY READY';
- status('learnMode',applied?'MEMORY + LIVE AI':l.mode||'LIVE AI',applied);
- $('learnStatus').textContent=l.error||({waiting:'학습 초기화',disabled:'학습 OFF',listening:'음향 지문 비교 중',recording:'신규 음향 프로필 기록 중',matched:'기존 음향 프로필 식별',error:'학습 오류 · 실시간 AI 유지'}[l.status]||l.status)+(l.dropped?' · 누락 '+l.dropped:'');
-}
 const leadLabel=v=>(v>0?'+':'')+v+' ms';
 $('beatLead').oninput=()=>$('beatLeadValue').textContent=leadLabel(Number($('beatLead').value));
 $('beatLead').onchange=()=>control({beat_lead_ms:Number($('beatLead').value)});
@@ -171,9 +141,7 @@ function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAu
 async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
- renderBeat(s.beat_ai);renderOperation(s);renderLearning(s.learning,s.beat_ai);renderClock(s);
- if(!busy)$('eqExtraBass').checked=!!s.eq207_extra_bass;
- if(!busy&&s.rhythm&&document.activeElement!==$('onsetSensitivity')){$('onsetSensitivity').value=s.rhythm.sensitivity;$('onsetSensitivityValue').textContent=s.rhythm.sensitivity.toFixed(1)+'×'}
+ renderBeat(s.beat_ai);renderOperation(s);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
  $('volume').disabled=s.output.volume==null;
  if(!busy){if(document.activeElement!==$('modeSelect'))$('modeSelect').value=s.mode;if(document.activeElement!==$('outputSwitch'))$('outputSwitch').checked=s.output_enabled}

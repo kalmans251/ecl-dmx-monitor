@@ -1,8 +1,5 @@
 import asyncio, math, threading, time
 import numpy as np
-from rhythm import OnsetDetector, HOP as ONSET_HOP
-from groove import FastGroove,HOP as FAST_HOP
-from audio_delay import open_capture
 
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
 FFT_SIZE=4096
@@ -22,12 +19,8 @@ def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
     return np.array(edges+[end],dtype=np.intp)
 
 class Spectrum:
-    def __init__(self, beat=None,cfg=None):
+    def __init__(self, beat=None):
         self.beat=beat
-        self.cfg=cfg or {};self.buffered=bool(self.cfg.get('buffered_audio',False));self.delay_ms=int(self.cfg.get('audio_delay_ms',500));self.route=None;self.speaker=''
-        if not 300<=self.delay_ms<=1000:raise ValueError('audio_delay_ms 300~1000')
-        if int(self.cfg.get('buffer_sample_rate',48000)) not in (44100,48000):raise ValueError('buffer_sample_rate 44100 or 48000')
-        self.onset=OnsetDetector();self.groove=FastGroove()
         self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
         self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
         self.stop=threading.Event(); self.peak=np.full(10,.001); self.detail_peak=np.full(DISPLAY_BANDS,.001)
@@ -73,48 +66,28 @@ class Spectrum:
             fresh=time.monotonic()-self.updated<.5
             return {'bands128':self.detail[:] if fresh else [0.]*DISPLAY_BANDS,'sample_rate':self.rate,
                     'level':max(self.levels) if fresh else 0.,'fresh':fresh}
-    def route_state(self):
-        route=self.route
-        return {'enabled':self.buffered,'target_ms':self.delay_ms,'speaker':self.speaker,**(route.state() if route is not None else {'status':'error' if self.buffered and self.error else 'waiting' if self.buffered else 'direct','delay_ms':None})}
-    def source_at(self,now):
-        route=self.route
-        return route.source_at(now) if route is not None else None if self.buffered else now
     def run(self):
         while not self.stop.is_set():
             try:
                 import pyaudiowpatch as p
                 with p.PyAudio() as audio:
-                    n=FAST_HOP
-                    with open_capture(audio,p,self.cfg,n,self) as (stream,d,rate,channels,route):
+                    d=audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=FFT_HOP
+                    with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
                         with self.lock:self.device=d['name'];self.error=''
                         if self.beat is not None:
                             try:self.beat.report_capture(stream.get_input_latency())
                             except (OSError,AttributeError,ValueError):pass
-                        samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0;since_fft=0
-                        self.onset.reset(rate);self.groove.reset(rate)
-                        legacy_parts=[];legacy_alignment=None
+                        samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
-                            at=time.monotonic()
-                            if route is not None:route.append(raw,at)
-                            alignment=self.beat.push(s,rate,at) if self.beat is not None else None
-                            memory=getattr(self.beat,'memory',None)
-                            self.groove.feed(s,rate,at,alignment,memory)
-                            if legacy_parts and alignment is not None and (legacy_alignment is None or legacy_alignment[0]!=alignment[0]):legacy_parts=[]
-                            if not legacy_parts:legacy_alignment=alignment
-                            legacy_parts.append(s)
-                            if sum(len(p) for p in legacy_parts)>=ONSET_HOP:
-                                self.onset.feed(np.concatenate(legacy_parts),rate,at,legacy_alignment,memory)
-                                legacy_parts=[]
+                            if self.beat is not None:self.beat.push(s,rate)
                             k=len(s)
                             if not k:continue
                             if k>=FFT_SIZE:samples[:]=s[-FFT_SIZE:]
                             else:samples[:-k]=samples[k:];samples[-k:]=s
                             filled=min(FFT_SIZE,filled+k)
-                            since_fft+=k
-                            if filled<FFT_SIZE or since_fft<FFT_HOP:continue
-                            since_fft=0
+                            if filled<FFT_SIZE:continue
                             levels,detail=self.analyze_bands(samples,rate)
                             with self.lock:
                                 self.levels=[max(a,b*(.62**(FFT_HOP/FFT_SIZE))) if a else 0. for a,b in zip(levels,self.levels)]
@@ -122,7 +95,6 @@ class Spectrum:
                                 self.updated=time.monotonic()
             except Exception as e:
                 if self.beat is not None:self.beat.invalidate()
-                self.onset.reset();self.groove.reset()
                 with self.lock:self.error=str(e)[:160];self.levels=[0.]*10;self.detail=[0.]*DISPLAY_BANDS;self.updated=0
                 self.stop.wait(3)
 
