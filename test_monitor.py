@@ -5,6 +5,7 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
+from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode
 from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link
 class Test(unittest.TestCase):
     def setUp(self):
@@ -27,6 +28,20 @@ class Test(unittest.TestCase):
         self.assertEqual([s['kind'] for s in songs],['track','playlist'])
         self.assertEqual(validate_request({'chart':'charts','action':'track','song_id':songs[0]['song_id'],'catalog':'a'*32}),('charts','track'))
         self.assertEqual(cover_url('https://i.ytimg.com.example.org/a.jpg'),'')
+    def test_ai_modes(self):
+        from beat_ai import BLACK
+        for m in AI_NAMES:
+            self.assertEqual(self.e.frame(m,0,.35,'RGBW',[False]*10),bytes(512))
+            self.assertEqual(beat_color(m,0,0,{'fresh':False},[1]*10),BLACK)
+        s={'fresh':True,'count':1,'bars':1,'age_ms':0,'downbeat':True}
+        self.assertNotEqual(beat_color(201,0,0,s,[1]*10),BLACK)
+        self.assertEqual(beat_color(201,9,0,s,[1]*10),BLACK)
+        s['age_ms']=221
+        self.assertEqual(beat_color(201,0,0,s,[1]*10),BLACK)
+        self.assertEqual(auto_mode({'bars':9,'count':33}),202)
+    def test_neural_peak_decoding(self):
+        b=np.zeros(150); d=np.zeros(150); b[141]=.92; d[141]=.8; b[149]=1
+        self.assertEqual(recent_peaks(b,d,.65,1),[(142,.92,.8,True)])
     def test_camera_url(self):
         cfg=self.cfg.copy()
         self.assertEqual(camera_url(cfg,{}),'')

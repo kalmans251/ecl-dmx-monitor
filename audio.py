@@ -4,7 +4,8 @@ import numpy as np
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
 
 class Spectrum:
-    def __init__(self):
+    def __init__(self, beat=None):
+        self.beat=beat
         self.lock = threading.Lock(); self.levels = [0.]*10
         self.updated = 0.; self.error = '오디오 연결 대기'; self.device = ''; self.gain = 1.
         self.stop = threading.Event(); self.peak = np.full(10, .001)
@@ -30,17 +31,23 @@ class Spectrum:
             try:
                 import pyaudiowpatch as p
                 with p.PyAudio() as audio:
-                    d = audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=4096
+                    d = audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=1024 if self.beat is not None and self.beat.enabled else 4096
                     with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
                         with self.lock: self.device=d['name']; self.error=''
+                        fft_parts=[]; fft_size=0
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)
                             # Analyze RMS-combined stereo spectra via mono average; never save sound.
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
-                            levels=self.analyze(s,rate)
+                            if self.beat is not None: self.beat.push(s,rate)
+                            fft_parts.append(s); fft_size+=len(s)
+                            if fft_size<4096: continue
+                            samples=np.concatenate(fft_parts); fft_parts=[]; fft_size=0
+                            levels=self.analyze(samples,rate)
                             with self.lock:
                                 self.levels=[max(a,b*.62) if a else 0. for a,b in zip(levels,self.levels)]; self.updated=time.monotonic()
             except Exception as e:
+                if self.beat is not None: self.beat.invalidate()
                 with self.lock: self.error=str(e)[:160]; self.levels=[0.]*10; self.updated=0
                 self.stop.wait(3)
 

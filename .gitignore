@@ -8,3 +8,5 @@ config.json
 .ytmusic-profile/
 
 .ytmusic-chrome-profile/
+
+models/

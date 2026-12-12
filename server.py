@@ -6,10 +6,11 @@ from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from camera_config import configure_camera
 from ytmusic import YouTubeMusic, CHARTS
+from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',199:'음악 자동 쇼'}
-MODES={**NAMES,**EQ_NAMES}
+MODES={**NAMES,**EQ_NAMES,**AI_NAMES}
 
 def eq_color(mode,x,y,t,bands):
     if max(bands)<.04: return BLACK
@@ -30,11 +31,12 @@ class Engine(Show):
     def send(self,data):
         if self.enabled: super().send(data)
     def frame(self,mode,t,brightness,order,flip):
-        if mode not in EQ_NAMES: return super().frame(mode,t,brightness,order,flip)
+        if mode not in EQ_NAMES and mode not in AI_NAMES: return super().frame(mode,t,brightness,order,flip)
         bands=self.audio.get()['bands']; data=bytearray(512)
+        beat=self.audio.beat.get() if mode in AI_NAMES and self.audio.beat is not None else {}
         for x,base in enumerate(LINE_ADDR):
             for y in range(ROWS):
-                c=eq_color(mode,x,y,t,bands); a=base-1+(4-y if flip[x] else y)*4
+                c=beat_color(mode,x,y,beat,bands) if mode in AI_NAMES else eq_color(mode,x,y,t,bands); a=base-1+(4-y if flip[x] else y)*4
                 for j,ch in enumerate(order): data[a+j]=round(255*brightness*clamp(c['RGBW'.index(ch)]))
         return bytes(data)
     def run(self):
@@ -53,7 +55,7 @@ class Engine(Show):
         with self.tx_lock, self.lock:
             data=self.latest; order=self.order
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
-            return {'mode':self.mode,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%6 if self.mode==199 else self.mode}
+            return {'mode':self.mode,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%6 if self.mode==199 else auto_mode(self.audio.beat.get()) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
         if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3)}
@@ -109,7 +111,7 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.audio=Spectrum(); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-chrome-profile')
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-chrome-profile')
     def poll_media(self):
         while not self.stop.is_set():
             try: state=self.music.state()
@@ -120,10 +122,10 @@ class App:
             self.stop.wait(1)
     def state(self):
         with self.media_lock: m=self.media_state.copy()
-        return {**self.engine.state(),'audio':self.audio.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
+        return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
-        for target in (self.engine.run,self.audio.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
-    def close(self): self.stop.set(); self.audio.stop.set(); self.camera.stop.set(); self.music.close(); self.engine.close()
+        for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
+    def close(self): self.stop.set(); self.audio.stop.set(); self.beat.stop.set(); self.camera.stop.set(); self.music.close(); self.engine.close()
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
@@ -182,6 +184,8 @@ def main():
     if args.simulate: cfg['dmx_enabled']=False
     if cfg['host'] not in ('127.0.0.1','localhost') and len(cfg['access_token'])<24: raise SystemExit('LAN 접속 시 access_token 24자 이상 필요')
     if not 0<=cfg['initial_brightness']<=100 or not 0<=cfg['universe']<=32767: raise SystemExit('설정 범위 오류')
+    checkpoint=Path(cfg.get('beat_ai_checkpoint','models/beat_this_live.ckpt'))
+    cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
     try: server.serve_forever()

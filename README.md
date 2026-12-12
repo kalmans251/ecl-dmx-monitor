@@ -32,7 +32,36 @@ OpenCV/FFmpeg가 RTSP를 받아 JPEG로 변환하고 브라우저가 최신 영�
 5. 재생/일시정지/이전/다음/셔플/반복은 전용 YouTube Music 플레이어의 UI에서 지원되는 상태에만 요청한다. 재생 상태는 실제 HTML 미디어 및 Media Session 정보를 바탕으로 표시한다. 광고/로그인/이용권/지역 제한은 우회하지 않는다. 클릭 성공은 재생 성공이 아니다.
 6. 음악 연동 199를 선택하거나 자동 EQ 체크박스를 켜면 재생 요청 후 음악 자동 쇼를 선택한다. 무음이면 소등된다. CCTV 및 기존 DMX 효과는 유지한다.
 
-로그인 프로필 `.ytmusic-chrome-profile/`은 Git 제외. 이전 멜론/Edge 프로필은 사용하지 않으며 삭제하지 않는다. Chrome에서는 최초 Google 로그인이 다시 필요하다. 음원 다운로드, 비공개 API, 광고 제거, DRM 우회는 사용하지 않는다. 서버가 종료되면 전용 브라우저도 종료될 수 있다. PC 출력 볼륨은 기본 출력 장치 전체 볼륨이며 WASAPI 분석은 다른 앱 소리도 포함한다. YouTube Music Premium 등 필요한 이용 조건을 확인한다. 실제 Windows 및 사이트 UI 호환성은 현장 테스트 필요. AI 박자 추적은 이번 변경에 포함되지 않는다.
+로그인 프로필 `.ytmusic-chrome-profile/`은 Git 제외. 이전 멜론/Edge 프로필은 사용하지 않으며 삭제하지 않는다. Chrome에서는 최초 Google 로그인이 다시 필요하다. 음원 다운로드, 비공개 API, 광고 제거, DRM 우회는 사용하지 않는다. 서버가 종료되면 전용 브라우저도 종료될 수 있다. PC 출력 볼륨은 기본 출력 장치 전체 볼륨이며 WASAPI 분석은 다른 앱 소리도 포함한다. YouTube Music Premium 등 필요한 이용 조건을 확인한다. 실제 Windows 및 사이트 UI 호환성은 현장 테스트 필요. AI 박자 추적은 아래 별도 설치 절차를 따른다.
+
+
+## AI 박자 추적 (선택 설치)
+
+Beat This! Live (CPJKU, ISMIR 2026) 공식 학습 체크포인트를 사용하는 실시간 rolling-window 신경망 연동이다. 소스: https://github.com/CPJKU/beat_this_live (MIT). 기존 FFT는 그대로 동작하고, AI가 설치되지 않아도 일반 서버를 실행할 수 있다.
+
+Windows 64-bit Python 3.11/3.12 권장. CPU 설치:
+
+```powershell
+python -m pip install -r requirements-ai.txt --extra-index-url https://download.pytorch.org/whl/cpu
+New-Item -ItemType Directory -Force models
+```
+
+
+공식 학습 가중치 다운로드: https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N
+공식 폴더에서 **beat_this_live.ckpt** (Large/Zero가 아닌 기본 Live)를 받아 프로젝트의 models/beat_this_live.ckpt로 저장한다. 모델은 Git에 올리지 않는다. 신뢰된 공식 파일만 사용한다. 제한된 PyTorch weights_only 로딩이 거부하면 안전 검사를 해제하지 않고 모델 호환성을 확인한다.
+
+실제 모델 초기화 및 추론 확인:
+
+```powershell
+python beat_ai.py
+python server.py
+```
+
+
+음악을 재생하고 AI 박자 탭에서 201~207 또는 299 선택. 299는 검출된 마디 8개마다 효과 전환, 첫 downbeat 전에는 32개 검출 박자를 기준으로 한다. BPM은 최근 실제 검출 간격의 중앙값 추정치이고 마디/박자 번호는 모델 downbeat 이벤트에서 계산한다(4/4 고정 가정 없음). 205는 박자 기반 펄스이지 드럼 분리가 아니다. 207은 기존 FFT와 결합한다. 무음/오디오 만료/모델 오류/지연 시 AI 모드는 완전 소등한다. 재생 자동 쇼 체크박스로 199 또는 299 선택 가능.
+
+기본 CPU 2스레드, 3초 이하 rolling window, 50Hz 모델 프레임, 오디오 수집 1024샘플(FFT는 4096샘플 모아서 분석). 실제 추론 속도는 PC에 따라 달라진다. 상태 slow는 추론 시간이 길어 오래된 박자를 버린 경우이다. 지연 수치는 캡처 종료시각 기준의 소프트웨어 추정값이며 스피커/DMX 실제 종단 지연 측정은 아니다. CUDA 장치와 호환 PyTorch 설치가 확인된 경우 config.json에서 beat_ai_device를 cuda로 변경 가능. 비활성화는 beat_ai_enabled=false. AI 모델은 아직 현장 PC에서 검증되지 않았고, 드럼 stem 분리 및 킥/스네어/하이햇 분류는 구현하지 않았다.
+
 
 ## 네트워크 및 안전
 
