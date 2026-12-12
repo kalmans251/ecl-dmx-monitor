@@ -118,7 +118,7 @@ function renderOperation(s){
  const o=s.operation,d=s.detection,c=s.camera,a=s.output;
  const people=d.fresh?(d.count>0?d.count+'명 감지':'사람 미감지'):'감지 대기 / 오류';
  status('personBadge',people,d.fresh&&d.count>0);status('opPerson',people,d.fresh&&d.count>0);
- $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'');
+ $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'')+(d.warning?' · '+d.warning:'');
  $('personFps').textContent=d.fresh&&d.fps!=null?'검출 '+d.fps+' FPS':'검출 FPS —';
  status('opDetector',d.fresh?'온라인':'대기 / 오류',d.fresh);
  const badge=$('operationBadge');badge.textContent=o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);

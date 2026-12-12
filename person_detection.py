@@ -13,7 +13,7 @@ import urllib.request
 
 ROOT=Path(__file__).resolve().parent
 MODEL=ROOT/"models"/"object_detection_yolox_2022nov.onnx"
-MODEL_URL="https://huggingface.co/opencv/opencv_zoo/resolve/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx"
+MODEL_URL="https://huggingface.co/opencv/object_detection_yolox/resolve/main/object_detection_yolox_2022nov.onnx"
 MODEL_SHA256="c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
 
 def sha256(path):
@@ -53,10 +53,29 @@ class YoloPerson:
     method="YOLOX-s / OpenCV DNN"
     def __init__(self,cv,np,path,confidence):
         self.cv=cv;self.np=np;self.confidence=confidence
-        if sha256(path)!=MODEL_SHA256:raise RuntimeError("YOLOX 모델 SHA256 불일치")
-        self.net=cv.dnn.readNetFromONNX(str(path))
-        self.net.setPreferableBackend(cv.dnn.DNN_BACKEND_OPENCV)
-        self.net.setPreferableTarget(cv.dnn.DNN_TARGET_CPU)
+        # Python handles Unicode Windows paths; OpenCV's narrow filename
+        # reader may fail even though the file exists and its hash is correct.
+        data=Path(path).read_bytes()
+        if hashlib.sha256(data).hexdigest()!=MODEL_SHA256:raise RuntimeError("YOLOX 모델 SHA256 불일치")
+        self.session=None
+        self.net=None
+        try:
+            self.net=cv.dnn.readNetFromONNX(np.frombuffer(data,dtype=np.uint8))
+            self.net.setPreferableBackend(cv.dnn.DNN_BACKEND_OPENCV)
+            self.net.setPreferableTarget(cv.dnn.DNN_TARGET_CPU)
+            self.method="YOLOX-s / OpenCV DNN (memory)"
+        except Exception as cv_error:
+            print("[Person detection] OpenCV ONNX load:",cv_error,flush=True)
+            try:
+                import onnxruntime as ort
+                options=ort.SessionOptions()
+                options.intra_op_num_threads=2
+                options.inter_op_num_threads=1
+                self.session=ort.InferenceSession(data,sess_options=options,providers=["CPUExecutionProvider"])
+                self.input_name=self.session.get_inputs()[0].name
+                self.method="YOLOX-s / ONNX Runtime"
+            except Exception as ort_error:
+                raise RuntimeError("OpenCV ONNX 로딩 실패; ONNX Runtime: "+str(ort_error)) from cv_error
         grids=[];strides=[]
         for stride in (8,16,32):
             v,u=np.mgrid[:640//stride,:640//stride]
@@ -70,8 +89,12 @@ class YoloPerson:
         rw,rh=max(1,int(w*ratio)),max(1,int(h*ratio))
         padded=np.full((640,640,3),114,dtype=np.float32)
         padded[:rh,:rw]=cv.cvtColor(cv.resize(frame,(rw,rh)),cv.COLOR_BGR2RGB)
-        self.net.setInput(np.ascontiguousarray(padded.transpose(2,0,1)[None]))
-        out=self.net.forward()
+        blob=np.ascontiguousarray(padded.transpose(2,0,1)[None])
+        if self.session is not None:
+            out=self.session.run(None,{self.input_name:blob})[0]
+        else:
+            self.net.setInput(blob)
+            out=self.net.forward()
         return self.decode(out,w,h,ratio)
     def decode(self,out,w,h,ratio):
         cv,np=self.cv,self.np
@@ -154,10 +177,23 @@ class PersonDetector:
             import cv2 as cv
             import numpy as np
             use_yolo=self.backend=="yolox" or (self.backend=="auto" and MODEL.is_file())
-            model=YoloPerson(cv,np,MODEL,self.confidence) if use_yolo else HogPerson(cv,np)
-            with self.lock:self.result.update(method=model.method,model_ready=True)
+            warning=""
+            if use_yolo:
+                try:
+                    model=YoloPerson(cv,np,MODEL,self.confidence)
+                    # Verify that forward and decoder actually run before claiming ready.
+                    model.detect(np.zeros((640,640,3),dtype=np.uint8))
+                except Exception as e:
+                    print("[Person detection] YOLOX initialization/inference:",repr(e),flush=True)
+                    if self.backend=="yolox":raise
+                    warning="YOLOX 초기화 실패 · HOG 대체 동작 (콘솔 확인)"
+                    model=HogPerson(cv,np);use_yolo=False
+            else:model=HogPerson(cv,np)
+            with self.lock:self.result.update(method=model.method,model_ready=True,warning=warning)
+            print("[Person detection]",model.method,warning,flush=True)
         except Exception as e:
-            self.error("감지 초기화 실패: "+str(e)[:120]);return
+            print("[Person detection] initialization error:",repr(e),flush=True)
+            self.error("감지 초기화 실패: "+str(e)[:400]);return
         previous=0.;last_done=0.
         interval=.35 if use_yolo else .65
         while not self.stop.is_set():
@@ -194,6 +230,15 @@ class PersonDetector:
             self.stop.wait(max(.15,interval-(time.monotonic()-started)))
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--download",action="store_true");args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--download",action="store_true");p.add_argument("--check",action="store_true");args=p.parse_args()
     if args.download:download_model()
-    else:p.print_help()
+    if args.check:
+        import cv2 as cv
+        import numpy as np
+        print("OpenCV:",cv.__version__,"Model:",MODEL,flush=True)
+        print("SHA256:",sha256(MODEL),flush=True)
+        model=YoloPerson(cv,np,MODEL,.45)
+        started=time.monotonic()
+        result=model.detect(np.zeros((640,640,3),dtype=np.uint8))
+        print("YOLOX inference OK:",model.method,"blank-frame detections:",len(result),"ms:",round((time.monotonic()-started)*1000),flush=True)
+    if not args.download and not args.check:p.print_help()

@@ -112,3 +112,6 @@ python server.py
 ````
 
 공식 모델: https://huggingface.co/opencv/opencv_zoo/tree/main/models/object_detection_yolox (Apache-2.0). 다운로드는 SHA256 확인 후 models/에 저장한다. 기존 OpenCV/NumPy 사용, 추가 라이브러리 불필요. config.json의 person_detector는 auto/hog/yolox, person_confidence는 0.2~0.9 (기본 0.45, YOLO만). 모델 오류는 감지 오류로 표시하고 0명으로 처리하지 않는다. GPU 없이 CPU에서 실행하며 성능은 PC와 장면에 따라 달라진다. 야간/원거리/가림 현장 시험 후 자동 운전 ON 권장. 기본 OFF 유지. 207번 등 조명/FFT/AI 음악 코드는 변경하지 않는다.
+
+### Windows ONNX 로딩 문제
+한글 폴더명을 포함한 Windows 경로에서도 읽을 수 있도록 Python으로 체크섬 검증된 모델 바이트를 읽어 OpenCV에 메모리로 전달한다. OpenCV 초기화가 실패하면 설치된 ONNX Runtime CPU를 시도한다. auto에서는 YOLOX 초기화/첫 추론 실패 시 HOG로 대체하며 웹과 콘솔에 경고를 표시한다. 명시적 yolox 설정은 오류 상태를 유지한다. `python person_detection.py --check`는 모델 체크섬, 실제 blank-frame 추론, 백엔드를 콘솔에 표시한다. OpenCV 로딩 오류가 계속되면 `python -m pip install onnxruntime` 후 동일 진단을 실행한다. 기존 모델 파일을 다시 받을 필요는 없다(체크섬 불일치 시에만 재다운로드). 
