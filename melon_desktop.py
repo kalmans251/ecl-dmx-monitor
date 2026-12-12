@@ -120,7 +120,10 @@ def inspect_uia(action=None):
             except Exception:
                 continue
         state["controls"]=dump
-        state["capabilities"]={k:len(v)==1 for k,v in matches.items()}
+        state["candidate_capabilities"]={k:len(v)==1 for k,v in matches.items()}
+        # Chart rows may expose "재생"; no confirmed transport scope yet.
+        # Keep control disabled until the actual footer controls are identified.
+        state["capabilities"]={k:False for k in ACTIONS}
         state["control_ready"]=state["capabilities"]["play"] or state["capabilities"]["pause"]
         # Only an unambiguous single named button is evidence; not proof of playback.
         if len(matches["pause"])==1 and not matches["play"]:
@@ -128,7 +131,7 @@ def inspect_uia(action=None):
         elif len(matches["play"])==1 and not matches["pause"]:
             state.update(state="PAUSED",state_source="play button (inferred)")
         if not state["control_ready"]:
-            state["error"]="멜론 창 인식 성공 · 접근성 재생/일시정지 버튼 미확인"
+            state["error"]="멜론 창 인식 성공 · 하단 재생 제어 식별 필요 (melon_transport_scan.py)"
         if not action: return state
         if not state["capabilities"].get(action): raise RuntimeError("해당 명령의 활성 접근성 버튼이 유일하지 않습니다.")
         target=matches[action][0]

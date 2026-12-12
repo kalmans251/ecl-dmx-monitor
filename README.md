@@ -33,7 +33,7 @@ python -u melon_desktop.py
 python server.py
 ```
 
-진단은 유일한 표시된 Melon Player.exe 창과 접근성 버튼 이름/ID/Invoke 지원을 조회한다. 멜론 창 하위의 Melon Player.exe 프로세스 소속 버튼만 사용한다. 유일한 활성 버튼에만 Invoke를 실행한다. 실제 재생은 현장 검증 필요. 재생 상태는 단독 재생/일시정지 버튼으로 추정하며 자동 운용은 아직 비활성이다. 셔플/반복/탐색은 아직 지원하지 않는다. UIA 조회/명령은 별도 프로세스에서 10초 제한, 오류 시 창 제목만 표시한다. v5 진단은 Button뿐 아니라 전체 접근성 트리 및 빈 트리의 RawView를 조회한다. 정확한 이름을 가진 활성 Button/Custom의 Invoke만 허용한다. 별도 수동 시험으로 모든 다른 미디어 앱을 닫은 후 `python melon_command_test.py pause --confirm`, `python melon_command_test.py play --confirm`을 각각 한 번 실행할 수 있다. Windows WM_APPCOMMAND를 멜론 창에 전달하지만 처리되지 않은 메시지가 셸로 전달될 수 있다. 실제 멜론 재생 상태를 직접 확인한다. 시험 명령은 서버에서 사용하지 않으며 자동 재시도/자동 운용을 활성화하지 않는다. 기존 PowerShell 오류 확인은 `python melon_desktop.py --legacy-check`로 stderr까지 출력한다. 상업용 재생 및 분석 권한은 별도 확인한다.
+진단은 유일한 표시된 Melon Player.exe 창과 접근성 버튼 이름/ID/Invoke 지원을 조회한다. 멜론 창 하위의 Melon Player.exe 프로세스 소속 버튼만 사용한다. 유일한 활성 버튼에만 Invoke를 실행한다. 실제 재생은 현장 검증 필요. 재생 상태는 단독 재생/일시정지 버튼으로 추정하며 자동 운용은 아직 비활성이다. 셔플/반복/탐색은 아직 지원하지 않는다. UIA 조회/명령은 별도 프로세스에서 10초 제한, 오류 시 창 제목만 표시한다. 하단 플레이어의 접근성 구조를 확인하기 전에는 일반 차트의 재생 버튼을 잘못 호출하지 않도록 서버 제어를 비활성화했다. 멜론 창을 화면에 복원하고 로그인/재생 상태에서 `python melon_transport_scan.py`를 실행하면 하단 버튼 및 음악 관련 접근성 요소만 읽어 출력한다(25초 제한). 실제 위치는 진단용이며 마우스 좌표 클릭에 사용하지 않는다. v5 진단은 Button뿐 아니라 전체 접근성 트리 및 빈 트리의 RawView를 조회한다. 정확한 이름을 가진 활성 Button/Custom의 Invoke만 허용한다. 별도 수동 시험으로 모든 다른 미디어 앱을 닫은 후 `python melon_command_test.py pause --confirm`, `python melon_command_test.py play --confirm`을 각각 한 번 실행할 수 있다. Windows WM_APPCOMMAND를 멜론 창에 전달하지만 처리되지 않은 메시지가 셸로 전달될 수 있다. 실제 멜론 재생 상태를 직접 확인한다. 시험 명령은 서버에서 사용하지 않으며 자동 재시도/자동 운용을 활성화하지 않는다. 기존 PowerShell 오류 확인은 `python melon_desktop.py --legacy-check`로 stderr까지 출력한다. 상업용 재생 및 분석 권한은 별도 확인한다.
 
 ## AI 박자 추적 (선택 설치)
 
