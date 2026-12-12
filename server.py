@@ -5,7 +5,6 @@ from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from camera_config import configure_camera
-from ytmusic import YouTubeMusic, CHARTS
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
 ROOT=Path(__file__).resolve().parent
@@ -132,29 +131,27 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT)
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={}
     def poll_media(self):
         while not self.stop.is_set():
-            try: state=self.music.state()
-            except Exception as e: state={'error':str(e)[:150]}
+            state={}
             try: state['volume']=volume()
             except Exception: pass
             with self.media_lock: self.media_state=state
             self.stop.wait(1)
     def state(self):
         with self.media_lock: m=self.media_state.copy()
-        m.update(self.music.state())
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,'media':m,'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
         for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.poll_media): threading.Thread(target=target,daemon=True).start()
-    def close(self): self.stop.set(); self.audio.stop.set(); self.beat.stop.set(); self.camera.stop.set(); self.music.close(); self.engine.close()
+    def close(self): self.stop.set(); self.audio.stop.set(); self.beat.stop.set(); self.camera.stop.set(); self.engine.close()
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def reply(self,status,body,kind='application/json; charset=utf-8'):
             if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False).encode()
-            self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(body))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); self.wfile.write(body)
+            self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(body))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','strict-origin-when-cross-origin' if kind.startswith('text/html') else 'no-referrer'); self.end_headers(); self.wfile.write(body)
         def allowed(self):
             # Local by default; for LAN access a shared token is mandatory. Never expose via WAN.
             token=app.cfg['access_token']; supplied=self.headers.get('X-Access-Token','')
@@ -163,53 +160,26 @@ def handler(app):
             origin=self.headers.get('Origin')
             if origin and urlsplit(origin).netloc != self.headers.get('Host'): self.reply(403,{'error':'외부 origin 거부'}); return False
             return True
-        def bridge(self,path):
-            # The extension bridge is local only, even when the dashboard is LAN-bound.
-            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
-                return self.reply(403,{'error':'local bridge only'})
-            host=self.headers.get('Host','')
-            if host not in (f"127.0.0.1:{app.cfg['port']}",f"localhost:{app.cfg['port']}"):
-                return self.reply(403,{'error':'invalid bridge host'})
-            provided=self.headers.get('X-Music-Bridge','')
-            if not provided.isascii() or not hmac.compare_digest(app.music.token,provided):
-                return self.reply(401,{'error':'bridge token mismatch'})
-            try:
-                n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=262144 or self.headers.get_content_type()!='application/json': raise ValueError('invalid bridge body')
-                payload=json.loads(self.rfile.read(n))
-                result=app.music.poll(payload) if path.endswith('/poll') else app.music.complete(payload)
-                self.reply(200,result)
-            except (ValueError,TypeError,KeyError) as e: self.reply(400,{'error':str(e)[:160]})
         def do_GET(self):
             path=urlsplit(self.path).path
-            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
+            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css'),'/youtube-player.js':('youtube-player.js','application/javascript')}
             if path in static:
                 name,typ=static[path]; return self.reply(200,(ROOT/'static'/name).read_bytes(),typ+'; charset=utf-8')
             if not self.allowed(): return
             if path=='/api/state': return self.reply(200,app.state())
             if path=='/api/modes': return self.reply(200,MODES)
-            if path=='/api/charts': return self.reply(200,{k:v[0] for k,v in CHARTS.items()})
             if path=='/api/camera':
                 with app.camera.lock: jpg=app.camera.jpeg if time.monotonic()-app.camera.updated<3 else None
                 return self.reply(200,jpg,'image/jpeg') if jpg else self.reply(503,{'error':'영상 없음'})
             self.reply(404,{'error':'not found'})
         def do_POST(self):
             path=urlsplit(self.path).path
-            if path in ('/api/music-bridge/poll','/api/music-bridge/complete'):
-                return self.bridge(path)
             if not self.allowed(): return
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError('JSON 요청 필요')
                 p=json.loads(self.rfile.read(n)); path=urlsplit(self.path).path
                 if path=='/api/control': app.engine.apply(p)
-                elif path=='/api/music':
-                    return self.reply(200,app.music.submit(p))
-                elif path=='/api/media':
-                    if not isinstance(p,dict) or set(p)!={'action'} or p['action'] not in ('play','pause','next','previous','shuffle_on','shuffle_off','shuffle_toggle','repeat_all','repeat_one','repeat_off','repeat_toggle'): raise ValueError('미디어 명령 오류')
-                    state=app.music.transport(p['action'])
-                    with app.media_lock: app.media_state={**state,**({'volume':app.media_state['volume']} if 'volume' in app.media_state else {})}
-                    return self.reply(200,{'ok':True,'message':state.get('command_message','플레이어 명령 요청 완료')})
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
                     volume(p['value'])
@@ -231,7 +201,6 @@ def main():
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
-    print(f'Chrome extension pairing token: {app.music.token}',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close(); app.close()
