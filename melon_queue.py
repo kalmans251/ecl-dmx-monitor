@@ -325,6 +325,7 @@ class MetadataCache:
         cover_candidates=0
         cover_visible=0
         cover_errors={}
+        cover_sources={}
         capture=AlbumCapture(self.win)
         for box in boxes[:150]:
             r=box.get("rect") or rect_of(box)
@@ -344,10 +345,12 @@ class MetadataCache:
                         if art["node"].is_visible(): cover_visible+=1
                     except Exception: pass
                     encoded,reason=capture.cover(art["node"])
-                    if encoded: item["cover"]=encoded
+                    if encoded:
+                        item["cover"]=encoded
+                        cover_sources[reason]=cover_sources.get(reason,0)+1
                     else: cover_errors[reason]=cover_errors.get(reason,0)+1
             items.append(item)
-        result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),cover_errors=cover_errors,
+        result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),cover_errors=cover_errors,cover_sources=cover_sources,
                       error="" if items else "재생목록 영역은 인식됐지만 곡 체크박스가 없거나 읽을 수 없습니다.")
         return result
 
@@ -393,6 +396,51 @@ class AlbumCapture:
         except Exception as e:
             self.error="window_capture_"+type(e).__name__
 
+    def visible_crop(self,element,rect):
+        """Fallback when HWND capture is blank. Never capture an obscured rectangle.
+
+        Use physical screen coordinates and verify the entire crop belongs to the
+        target window, before and after reading pixels. Do not activate any window.
+        """
+        try:
+            import ctypes
+            from ctypes import wintypes as w
+            from PIL import ImageGrab,ImageStat
+            u=ctypes.WinDLL("user32",use_last_error=True)
+            u.IsWindow.argtypes=[w.HWND];u.IsWindowVisible.argtypes=[w.HWND]
+            u.IsIconic.argtypes=[w.HWND]
+            u.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
+            u.WindowFromPoint.argtypes=[w.POINT];u.WindowFromPoint.restype=w.HWND
+            u.GetAncestor.argtypes=[w.HWND,w.UINT];u.GetAncestor.restype=w.HWND
+            u.GetSystemMetrics.argtypes=[ctypes.c_int];u.GetSystemMetrics.restype=ctypes.c_int
+            hwnd=self.win["hwnd"]
+            l,t,r,b=rect
+            vl,vt=u.GetSystemMetrics(76),u.GetSystemMetrics(77)
+            vr,vb=vl+u.GetSystemMetrics(78),vt+u.GetSystemMetrics(79)
+            if not (vl<=l<r<=vr and vt<=t<b<=vb):
+                return None,"album_outside_virtual_screen"
+            def verify():
+                pid=w.DWORD()
+                if not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd): return False
+                if not u.GetWindowThreadProcessId(hwnd,ctypes.byref(pid)) or pid.value!=self.win["pid"]: return False
+                if not element.is_visible(): return False
+                now=element.rectangle()
+                if (now.left,now.top,now.right,now.bottom)!=rect: return False
+                # Small thumbnail only (at most 100x100). Check every pixel to
+                # reject other-window overlays, not merely the center or corners.
+                for y in range(t,b):
+                    for x in range(l,r):
+                        hit=u.WindowFromPoint(w.POINT(x,y))
+                        if not hit or u.GetAncestor(hit,2)!=hwnd: return False
+                return True
+            if not verify(): return None,"album_obscured_or_moved"
+            image=ImageGrab.grab(bbox=rect,all_screens=True).convert("RGB")
+            if image.size!=(r-l,b-t) or not verify(): return None,"album_obscured_or_moved"
+            if max(ImageStat.Stat(image).stddev)<3: return None,"visible_crop_blank"
+            return image,"visible_screen_crop"
+        except Exception as e:
+            return None,"screen_crop_"+type(e).__name__
+
     def cover(self,element):
         try:
             import io,base64
@@ -401,15 +449,19 @@ class AlbumCapture:
             r=element.rectangle()
             if not (24<=r.width()<=100 and 24<=r.height()<=100): return None,"element_size"
             self.prepare()
-            if self.error: return None,self.error
-            l,t,rr,b=self.bounds
-            if not (l<=r.left<r.right<=rr and t<=r.top<r.bottom<=b):
-                return None,"outside_window"
-            image=self.image.crop((r.left-l,r.top-t,r.right-l,r.bottom-t))
-            if max(ImageStat.Stat(image).stddev)<3: return None,"blank_capture"
+            image=None
+            source="window_crop"
+            if not self.error:
+                l,t,rr,b=self.bounds
+                if l<=r.left<r.right<=rr and t<=r.top<r.bottom<=b:
+                    image=self.image.crop((r.left-l,r.top-t,r.right-l,r.bottom-t))
+                    if max(ImageStat.Stat(image).stddev)<3: image=None
+            if image is None:
+                image,source=self.visible_crop(element,(r.left,r.top,r.right,r.bottom))
+                if image is None: return None,source
             image.thumbnail((72,72))
             out=io.BytesIO();image.save(out,"JPEG",quality=78)
-            return base64.b64encode(out.getvalue()).decode("ascii"),"ok"
+            return base64.b64encode(out.getvalue()).decode("ascii"),source
         except Exception as e: return None,"album_"+type(e).__name__
 
 def setup_dpi():
@@ -456,7 +508,7 @@ if __name__=="__main__":
         setup_dpi()
         serve()
     else:
-        print("ECL Melon queue / timeline diagnostic v4",flush=True)
+        print("ECL Melon queue / timeline diagnostic v5",flush=True)
         result=query_queue();result["timeline"]=query_clock()
         # Keep diagnostics compact: no base64 artwork.
         for row in result.get("items",[]): row["has_cover"]=bool(row.pop("cover",None))
