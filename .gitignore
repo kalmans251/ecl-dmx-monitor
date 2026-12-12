@@ -10,3 +10,5 @@ config.json
 .ytmusic-chrome-profile/
 
 models/
+
+.music-bridge-token

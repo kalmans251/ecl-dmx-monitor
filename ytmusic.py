@@ -1,11 +1,10 @@
-"""YouTube Music control via the official visible web player; no extraction of streams."""
+"""Local authenticated bridge to a user-installed Chrome extension; no browser automation login."""
 import math
 import re
 import time
-from concurrent.futures import Future, TimeoutError
+import secrets
+import threading
 from pathlib import Path
-from queue import Queue, Empty, Full
-from threading import Thread, Lock
 from urllib.parse import urlsplit, parse_qs, urlencode, urlunsplit
 from uuid import uuid4
 
@@ -83,224 +82,128 @@ def normalize_rows(raw):
         if len(out)>=100: break
     return out
 
-def read_rows(page):
-    # Only read rendered public/user-authorized UI, not internal API responses.
-    page.locator(ROWS).first.wait_for(state="attached",timeout=12000)
-    # Lazy list pages may load more as the operator scrolls; cap work to 100 visible items.
-    for _ in range(6):
-        n=page.locator(ROWS).count()
-        if n>=100: break
-        try: page.locator(ROWS).last.scroll_into_view_if_needed(timeout=1500)
-        except Exception: break
-        page.wait_for_timeout(250)
-        if page.locator(ROWS).count()==n: break
-    raw=page.locator(ROWS).evaluate_all(r"""rows=>rows.map(row=>{
-      const txt=e=>e?.textContent.trim()||'';
-      const title=row.querySelector('.title a, .title yt-formatted-string, .title, .flex-column:first-child a, yt-formatted-string.flex-column:first-child');
-      const links=[...row.querySelectorAll('a[href]')];
-      const a=(title?.matches('a[href]')?title:null)||title?.querySelector('a[href]')||links.find(e=>e.getAttribute('href')?.startsWith('watch?')||e.getAttribute('href')?.startsWith('/watch?')||e.getAttribute('href')?.startsWith('playlist?')||e.getAttribute('href')?.startsWith('/playlist?'));
-      const img=row.querySelector('ytmusic-thumbnail-renderer img, img');
-      const subtitle=row.querySelector('.subtitle,.secondary-flex-columns,.flex-column:nth-child(2),.byline');
-      return {href:a?.href||'',title:txt(title)||txt(a),artist:txt(subtitle),cover:img?.currentSrc||img?.src||''};
-    })""")
-    return normalize_rows(raw)
 
-def click_first(page, selectors):
-    for selector in selectors:
-        loc=page.locator(selector)
-        for i in range(min(loc.count(),8)):
-            el=loc.nth(i)
-            if el.is_visible() and el.is_enabled():
-                el.click(timeout=4000)
-                return
-    raise RuntimeError("공식 플레이어의 해당 버튼을 찾을 수 없습니다")
+def bridge_token(root):
+    path=Path(root)/".music-bridge-token"
+    if path.exists():
+        token=path.read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}",token): return token
+        raise ValueError("Invalid .music-bridge-token; delete locally to regenerate")
+    token=secrets.token_urlsafe(32)
+    with path.open("x",encoding="utf-8") as handle: handle.write(token+"\n")
+    return token
 
-def player_state(page):
-    if page is None or page.is_closed() or not allowed_page(page.url): return {"error":"YouTube Music 재생 대기"}
-    d=page.evaluate(r"""()=> {
-      const bar=document.querySelector('ytmusic-player-bar');
-      const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
-      const md=navigator.mediaSession?.metadata;
-      const text=(s)=>bar?.querySelector(s)?.textContent.trim()||'';
-      const visible=e=>!!e&&e.getClientRects().length>0;
-      const controls={};
-      for(const [k,s] of Object.entries({play:'#play-pause-button',pause:'#play-pause-button',next:'.next-button',previous:'.previous-button'})){
-        const e=bar?.querySelector(s);controls[k]=visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true';
-      }
-      // Some layouts place repeat/shuffle controls in the queue; use explicit state only.
-      const sh=bar?.querySelector('.shuffle'),rep=bar?.querySelector('.repeat');
-      const shPressed=sh?.getAttribute('aria-pressed');
-      const repLabel=(rep?.getAttribute('aria-label')||rep?.getAttribute('title')||'').toLowerCase();
-      controls.shuffle_on=controls.shuffle_off=visible(sh)&&(shPressed==='true'||shPressed==='false');
-      controls.repeat_all=controls.repeat_off=visible(rep)&&/repeat|반복/.test(repLabel);
-      return {title:md?.title||text('.title'),artist:md?.artist||text('.byline'),album:md?.album||'',
-        state:v?(v.paused?'PAUSED':v.readyState<3?'BUFFERING':'PLAYING'):'UNKNOWN',
-        position:v&&Number.isFinite(v.currentTime)?v.currentTime:0,duration:v&&Number.isFinite(v.duration)?v.duration:0,
-        capabilities:controls,ad:!!document.querySelector('.ad-showing')};
-    }""")
-    d["app"]="YouTube Music"
-    if d.pop("ad",False):
-        d["state"]="AD"; d["title"]="광고 재생 중"; d["artist"]=""
-    if not d.get("title"): d["state"]="UNKNOWN"
-    return d
-
-def control_player(page,action):
-    before=player_state(page)
-    if before.get("error"): raise RuntimeError(before["error"])
-    caps=before.get("capabilities",{})
-    if not caps.get(action): raise RuntimeError("현재 플레이어에서 지원하지 않는 명령")
-    if action in ("play","pause"):
-        target="PLAYING" if action=="play" else "PAUSED"
-        if before["state"]==target: return before
-        # Avoid toggling an unknown state in the wrong direction.
-        if before["state"] not in ("PLAYING","PAUSED","BUFFERING"): raise RuntimeError("재생 상태 확인 후 다시 시도하세요")
-        click_first(page,[BAR+" #play-pause-button"])
-    elif action in ("next","previous"):
-        click_first(page,[BAR+(" .next-button" if action=="next" else " .previous-button")])
-    elif action.startswith("shuffle"):
-        el=page.locator(BAR+" .shuffle").first
-        pressed=el.get_attribute("aria-pressed",timeout=2000)
-        desired="true" if action=="shuffle_on" else "false"
-        if pressed!=desired: el.click(timeout=4000)
-    elif action.startswith("repeat"):
-        # Labels vary by language/site version; only change when the mode is identifiable.
-        el=page.locator(BAR+" .repeat").first
-        desired="all" if action=="repeat_all" else "off"
-        def mode():
-            label=(el.get_attribute("aria-label",timeout=2000) or el.get_attribute("title",timeout=2000) or "").lower()
-            if any(v in label for v in ("repeat one","repeat song","한 곡 반복","한곡 반복","한 곡만 반복")): return "one"
-            if any(v in label for v in ("repeat all","repeat playlist","전체 반복","재생목록 반복")): return "all"
-            if any(v in label for v in ("repeat off","반복 사용 안 함","반복 해제","반복 안 함")): return "off"
-            return None
-        for _ in range(3):
-            current=mode()
-            if current==desired: break
-            if current is None: raise RuntimeError("반복 상태를 판별할 수 없습니다. 공식 플레이어에서 설정하세요")
-            el.click(timeout=4000); page.wait_for_timeout(200)
-        if mode()!=desired: raise RuntimeError("반복 설정 확인 실패")
-    page.wait_for_timeout(150)
-    return player_state(page)
+def clean_state(data):
+    if not isinstance(data,dict): return {"error":"YouTube Music 탭 연결 대기"}
+    out={"app":"YouTube Music"}
+    for k in ("title","artist","album","error"):
+        v=data.get(k)
+        if isinstance(v,str): out[k]=v[:200]
+    out["state"]=data.get("state") if data.get("state") in ("PLAYING","PAUSED","BUFFERING","AD","UNKNOWN") else "UNKNOWN"
+    for k in ("position","duration"):
+        v=data.get(k)
+        out[k]=float(v) if type(v) in (int,float) and math.isfinite(v) and 0<=v<=864000 else 0
+    caps=data.get("capabilities")
+    out["capabilities"]={k:isinstance(caps,dict) and caps.get(k) is True for k in MEDIA_ACTIONS}
+    return out
 
 class YouTubeMusic:
-    def __init__(self,profile):
-        self.profile=str(Path(profile).resolve()); self.queue=Queue(maxsize=1)
-        self.lock=Lock(); self.thread=None; self.closed=False
-        self.snapshot={"error":"YouTube Music 재생 대기"}; self.snapshot_time=0
+    def __init__(self, root):
+        self.token=bridge_token(root)
+        self.lock=threading.Lock()
+        self.request_lock=threading.Lock()
+        self.closed=False
+        self.snapshot={"error":"Chrome 확장 연결 대기"}
+        self.last_seen=0.
+        self.pending=None
+        self.catalog=""
+        self.catalog_chart=None
+        self.songs=[]
+        self.playlist=""
 
     def state(self):
         with self.lock:
-            if time.monotonic()-self.snapshot_time>5: return {"error":"YouTube Music 재생 상태 대기"}
-            return dict(self.snapshot)
+            fresh=time.monotonic()-self.last_seen<45 and bool(self.last_seen)
+            if not fresh: return {"error":"Chrome 확장 연결 대기: YouTube Music 탭과 확장 설정 확인","bridge_connected":False}
+            return {**self.snapshot,"bridge_connected":True}
 
-    def publish(self,page):
-        try: s=player_state(page)
-        except Exception: s={"error":"YouTube Music 재생 상태 확인 불가"}
-        with self.lock: self.snapshot=s; self.snapshot_time=time.monotonic()
+    def poll(self, data):
+        if not isinstance(data,dict) or set(data)!={"state"}: raise ValueError("Invalid bridge poll")
+        with self.lock:
+            self.snapshot=clean_state(data["state"]); self.last_seen=time.monotonic()
+            p=self.pending
+            if self.closed or not p or p["sent"] or time.monotonic()>=p["deadline"]: return {"command":None}
+            p["sent"]=True
+            return {"command":{"id":p["id"],"expires":time.time()+max(0,p["deadline"]-time.monotonic()),**p["command"]}}
+
+    def complete(self,data):
+        if not isinstance(data,dict) or set(data)!={"id","result"} or not isinstance(data["result"],dict): raise ValueError("Invalid bridge completion")
+        with self.lock:
+            p=self.pending
+            if not p or not p["sent"] or p["id"]!=data["id"] or p["event"].is_set() or time.monotonic()>=p["deadline"]: return {"accepted":False}
+            p["result"]=data["result"]; p["event"].set()
+            return {"accepted":True}
+
+    def _request(self, command):
+        with self.lock:
+            if self.closed or not self.last_seen or time.monotonic()-self.last_seen>=45: raise RuntimeError("Chrome 확장 미연결: 일반 Chrome에서 YouTube Music을 열고 확장을 연결하세요")
+            if self.pending: raise RuntimeError("이전 음악 명령 처리 중")
+            p={"id":uuid4().hex,"command":command,"event":threading.Event(),"deadline":time.monotonic()+40,"sent":False,"result":None}
+            self.pending=p
+        try:
+            if not p["event"].wait(40) or p["result"] is None: raise RuntimeError("음악 요청 시간 초과: 실제 재생 상태를 확인하세요. 자동 재시도하지 않습니다.")
+            result=p["result"]
+            if result.get("ok") is not True: raise RuntimeError(str(result.get("error","Chrome 명령 실패"))[:200])
+            return result
+        finally:
+            with self.lock:
+                if self.pending is p: self.pending=None
 
     def submit(self,data):
-        validate_request(data); return self.enqueue(dict(data))
+        chart,action=validate_request(data); name,url=CHARTS[chart]
+        if not self.request_lock.acquire(blocking=False): raise RuntimeError("이전 음악 명령 처리 중")
+        try:
+            if action in ("list","search","playlist","open"):
+                if action=="search": url=BASE+"/search?"+urlencode({"q":data["query"].strip()}); name="검색 결과"
+                elif action=="playlist": url=music_link(data["url"]); name="선택한 재생목록"
+                result=self._request({"action":"open" if action=="open" else "list","url":url})
+                self.catalog=""; self.songs=[]; self.playlist=""
+                if action=="open": return {"chart":chart,"name":name,"status":"opened","message":"일반 Chrome 공식 창에서 로그인/계정을 확인하세요"}
+                return self._listed(chart,name,result)
+            if action=="track":
+                if data["catalog"]!=self.catalog or chart!=self.catalog_chart: raise RuntimeError("목록이 변경되었습니다. 다시 조회하세요")
+                item=next((s for s in self.songs if s["song_id"]==data["song_id"]),None)
+                if item is None: raise RuntimeError("목록에 없는 곡입니다")
+                if item["kind"]=="playlist":
+                    return self._listed(chart,item["title"],self._request({"action":"list","url":item["href"]}))
+                link=item["href"]
+                if self.playlist and "list=" not in link: link+="&"+urlencode({"list":parse_qs(urlsplit(self.playlist).query)["list"][0]})
+                self._request({"action":"track","url":link})
+            else:
+                if chart!=self.catalog_chart or not self.playlist: raise RuntimeError("먼저 재생목록을 선택하세요")
+                self._request({"action":action,"url":self.playlist})
+            return {"chart":chart,"name":name,"status":"requested","message":"공식 플레이어 재생 요청 · 실제 상태 확인"}
+        finally: self.request_lock.release()
+
+    def _listed(self,chart,name,result):
+        rows=result.get("rows")
+        if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows): raise RuntimeError("곡 목록 형식 오류")
+        self.songs=normalize_rows(rows[:300])
+        if not self.songs: raise RuntimeError("표시할 곡/재생목록을 찾지 못했습니다")
+        self.catalog=uuid4().hex; self.catalog_chart=chart
+        self.playlist=music_link(result.get("url",""))
+        if not self.playlist.startswith(BASE+"/playlist?"): self.playlist=""
+        return {"chart":chart,"name":name,"status":"listed","songs":[{k:v for k,v in s.items() if k!="href"} for s in self.songs],"catalog":self.catalog,"playlist":bool(self.playlist),"message":f"{len(self.songs)}개 조회"}
 
     def transport(self,action):
         if action not in MEDIA_ACTIONS: raise ValueError("지원하지 않는 음악 명령")
-        with self.lock:
-            if self.thread is None or not self.thread.is_alive(): raise RuntimeError("먼저 음악을 재생하세요")
-        return self.enqueue({"transport":action})
-
-    def enqueue(self,data):
-        with self.lock:
-            if self.closed: raise RuntimeError("음악 브라우저 종료 중")
-            if self.thread is None or not self.thread.is_alive():
-                self.thread=Thread(target=self.run,daemon=True); self.thread.start()
-            future=Future()
-            try: self.queue.put_nowait((data,future))
-            except Full: raise RuntimeError("이전 음악 요청 처리 중")
-        try: return future.result(timeout=65)
-        except TimeoutError:
-            future.cancel(); raise RuntimeError("응답 시간 초과: 실제 재생 상태를 확인하세요")
-
-    def run(self):
-        context=pw=browse=player=None; catalog=""; catalog_chart=None; songs=[]; playlist=""; last=0
+        if not self.request_lock.acquire(blocking=False): raise RuntimeError("이전 음악 명령 처리 중")
         try:
-            while not self.closed:
-                try: data,future=self.queue.get(timeout=.25)
-                except Empty:
-                    if player is not None and not player.is_closed():
-                        try: player.wait_for_timeout(25)
-                        except Exception: pass
-                    if time.monotonic()-last>.7: self.publish(player); last=time.monotonic()
-                    continue
-                if not future.set_running_or_notify_cancel(): continue
-                try:
-                    if "transport" in data:
-                        result=control_player(player,data["transport"]); self.publish(player)
-                        future.set_result(result); continue
-                    chart,action=validate_request(data); name,url=CHARTS[chart]
-                    if pw is None:
-                        from playwright.sync_api import sync_playwright
-                        pw=sync_playwright().start()
-                    if context is None or not context.pages:
-                        if context is not None:
-                            try: context.close()
-                            except Exception: pass
-                        context=pw.chromium.launch_persistent_context(self.profile,channel="chrome",headless=False,chromium_sandbox=True,viewport=None,timeout=15000)
-                        browse=context.pages[0] if context.pages else context.new_page()
-                        player=None; catalog=""; songs=[]; playlist=""
-                    if browse is None or browse.is_closed():
-                        browse=context.new_page(); catalog=""; songs=[]; playlist=""
-                    result={"chart":chart,"name":name,"status":"opened","message":"공식 YouTube Music 창에서 로그인하세요"}
-                    def list_at(link,label):
-                        nonlocal songs,catalog,catalog_chart,playlist
-                        browse.goto(link,wait_until="domcontentloaded",timeout=15000)
-                        if not allowed_page(browse.url): raise RuntimeError("공식 창에서 로그인 또는 지역 설정을 확인하세요")
-                        songs=read_rows(browse)
-                        if not songs: raise RuntimeError("곡/재생목록을 찾지 못했습니다. 공식 창에서 확인하세요")
-                        catalog=uuid4().hex; catalog_chart=chart
-                        playlist=music_link(browse.url)
-                        if not playlist.startswith(BASE+"/playlist?"): playlist=""
-                        result.update(name=label,status="listed",songs=[{k:v for k,v in s.items() if k!="href"} for s in songs],catalog=catalog,playlist=bool(playlist),message=f"{len(songs)}개 조회")
-                    if action=="open":
-                        # Keep the existing player tab untouched.
-                        browse.goto(url,wait_until="domcontentloaded",timeout=15000); browse.bring_to_front()
-                        catalog=""; songs=[]; playlist=""
-                    elif action=="list":
-                        catalog=""; songs=[]; playlist=""; list_at(url,name)
-                    elif action=="search":
-                        catalog=""; songs=[]; playlist=""
-                        list_at(BASE+"/search?"+urlencode({"q":data["query"].strip()}),"검색 결과")
-                    elif action=="playlist":
-                        catalog=""; songs=[]; playlist=""
-                        list_at(music_link(data["url"]),"선택한 재생목록")
-                    elif action=="track":
-                        if catalog!=data["catalog"] or chart!=catalog_chart: raise RuntimeError("목록이 변경되었습니다. 다시 조회하세요")
-                        item=next((s for s in songs if s["song_id"]==data["song_id"]),None)
-                        if not item: raise RuntimeError("목록에 없는 곡입니다")
-                        if item["kind"]=="playlist":
-                            list_at(item["href"],item["title"])
-                        else:
-                            if player is None or player.is_closed(): player=context.new_page()
-                            link=item["href"]
-                            if playlist and "list=" not in link: link+="&"+urlencode({"list":parse_qs(urlsplit(playlist).query)["list"][0]})
-                            player.goto(link,wait_until="domcontentloaded",timeout=15000)
-                            result.update(status="requested",message="선택 곡 재생 요청 · 실제 재생 상태 확인")
-                    else:
-                        if chart!=catalog_chart or not playlist: raise RuntimeError("먼저 인기차트 또는 검색에서 재생목록을 선택하세요")
-                        if player is None or player.is_closed(): player=context.new_page()
-                        player.goto(playlist,wait_until="domcontentloaded",timeout=15000)
-                        if not allowed_page(player.url): raise RuntimeError("공식 창에서 로그인 상태를 확인하세요")
-                        if action=="all":
-                            click_first(player,["ytmusic-responsive-header-renderer ytmusic-play-button-renderer", "ytmusic-detail-header-renderer ytmusic-play-button-renderer", "ytmusic-responsive-header-renderer button[aria-label='Play']", "ytmusic-responsive-header-renderer button[aria-label='재생']", "ytmusic-responsive-header-renderer yt-button-shape button[aria-label='Play']", "ytmusic-responsive-header-renderer yt-button-shape button[aria-label='재생']"])
-                        else:
-                            click_first(player,["ytmusic-responsive-header-renderer button[aria-label*='Shuffle' i]", "ytmusic-responsive-header-renderer button[aria-label*='셔플']", "ytmusic-responsive-header-renderer button[aria-label*='무작위']", "ytmusic-detail-header-renderer button[aria-label*='Shuffle' i]", "ytmusic-detail-header-renderer button[aria-label*='셔플']"])
-                        result.update(status="requested",message="재생목록 재생 요청 · 실제 재생 상태 확인")
-                    self.publish(player); future.set_result(result)
-                except RuntimeError as e: future.set_exception(e)
-                except Exception: future.set_exception(RuntimeError("YouTube Music 연결/제어 실패: Chrome, 로그인, 공식 페이지의 버튼을 확인하세요"))
-        finally:
-            if context is not None:
-                try: context.close()
-                except Exception: pass
-            if pw is not None:
-                try: pw.stop()
-                except Exception: pass
+            self._request({"action":"transport","media":action})
+            return self.state()
+        finally: self.request_lock.release()
 
-    def close(self): self.closed=True
+    def close(self):
+        with self.lock:
+            self.closed=True
+            if self.pending: self.pending["event"].set()

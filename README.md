@@ -23,17 +23,17 @@ Copy-Item config.example.json config.json
 
 OpenCV/FFmpeg가 RTSP를 받아 JPEG로 변환하고 브라우저가 최신 영상만 읽는다. 약 8~10 FPS, 최대 가로 1280px. 연결에 실패하면 카메라의 RTSP 포트와 실제 카메라 계정을 확인한다. 영상은 녹화하지 않는다.
 
-## 음악 (YouTube Music)
+## 음악 (일반 Google Chrome + 확장 프로그램)
 
-1. Google Chrome 설치, `python -m pip install -r requirements.txt` 후 서버 실행.
-2. **YouTube Music 로그인 / 창 열기**로 공식 웹 플레이어에서 로그인한다. Google 로그인 보안 정책이 자동화 브라우저를 거부할 수 있으며 이 경우 로그인 우회는 하지 않는다. 공식 창에서 로그인 또는 계정 확인이 필요하다.
-3. 인기차트, 둘러보기, 추천 믹스, 보관함에서 표시되는 곡/재생목록을 조회한다. 인기차트 지역은 공식 YouTube Music 창의 지역 선택을 따른다. 목록에 재생목록이 나타나면 **열기**로 곡을 조회한다. 또는 공식 YouTube Music 재생목록 공유 URL을 입력한다. 곡명/가수 검색과 개별 재생 요청을 지원한다. 목록 번호는 표시 순서이며 공식 순위로 간주하지 않는다. 최대 100개, 동적 목록/지역/로그인/DOM에 따라 일부만 표시될 수 있다.
-4. 재생목록 선택 이후 **전체듣기 / 셔플듣기**를 요청한다. 공식 버튼을 찾지 못하면 공식 창에서 직접 재생해야 한다. 목록 탐색 탭과 재생 탭은 분리되어 있어 검색 중 음악을 유지하는 구조다.
-5. 재생/일시정지/이전/다음/셔플/반복은 전용 YouTube Music 플레이어의 UI에서 지원되는 상태에만 요청한다. 재생 상태는 실제 HTML 미디어 및 Media Session 정보를 바탕으로 표시한다. 광고/로그인/이용권/지역 제한은 우회하지 않는다. 클릭 성공은 재생 성공이 아니다.
-6. 음악 연동 199를 선택하거나 자동 EQ 체크박스를 켜면 재생 요청 후 음악 자동 쇼를 선택한다. 무음이면 소등된다. CCTV 및 기존 DMX 효과는 유지한다.
+Playwright로 로그인 브라우저를 실행하지 않는다. 기존 일반 Chrome에서 직접 Google 로그인하고 YouTube Music을 사용하는 구조다. 브라우저 보안 옵션이나 Google 로그인 검사를 비활성화하지 않는다.
 
-로그인 프로필 `.ytmusic-chrome-profile/`은 Git 제외. 이전 멜론/Edge 프로필은 사용하지 않으며 삭제하지 않는다. Chrome에서는 최초 Google 로그인이 다시 필요하다. 음원 다운로드, 비공개 API, 광고 제거, DRM 우회는 사용하지 않는다. 서버가 종료되면 전용 브라우저도 종료될 수 있다. PC 출력 볼륨은 기본 출력 장치 전체 볼륨이며 WASAPI 분석은 다른 앱 소리도 포함한다. YouTube Music Premium 등 필요한 이용 조건을 확인한다. 실제 Windows 및 사이트 UI 호환성은 현장 테스트 필요. AI 박자 추적은 아래 별도 설치 절차를 따른다.
+1. 서버 실행 후 콘솔의 **Chrome extension pairing token**을 복사한다. 로컬 `.music-bridge-token`에 유지되며 Git에 올리지 않는다.
+2. 일반 Chrome에서 `chrome://extensions` → 개발자 모드 ON → 압축해제된 확장 프로그램 로드 → 프로젝트의 `chrome-extension` 폴더 선택. 회사 정책이 확장 설치를 막으면 관리자에게 문의한다.
+3. 일반 Chrome에서 https://music.youtube.com 에 로그인한다. YouTube Music 탭을 활성화하고 확장 아이콘 **ECL YouTube Music Bridge** → 서버 포트(기본 8080), pairing token 입력 → 현재 음악 탭 연결.
+4. 모니터링의 연결 상태 확인 후 인기차트/검색/재생목록을 조회한다. 재생 탭과 목록 조회 탭은 분리된다. 개별 재생/전체/셔플/재생 제어는 공식 UI가 지원할 때만 요청하며, 실제 재생 상태와 구분한다. 사이트 DOM/자동재생 정책에 따라 수동 재생이 필요할 수 있다.
+5. 음악 재생 탭을 닫지 않는다. 닫았거나 확장을 다시 로드한 뒤에는 필요시 연결을 다시 지정한다. 연결 해제는 확장 팝업에서 수행한다. 연결 해제/서버 종료는 음악을 강제로 정지시키지 않는다.
 
+확장 권한은 YouTube Music 및 PC의 루프백 HTTP에 한정한다. 인증 토큰은 확장 로컬 저장소에 보관하며 다른 사람에게 공유하지 않는다. 원격 LAN에서도 브리지 API는 루프백 요청만 받는다. 기존 Playwright 프로필은 사용하지 않으며 삭제하지 않는다. 음원 다운로드, 로그인 우회, 광고 제거, DRM 우회는 사용하지 않는다. 실제 Chrome/YouTube Music DOM 호환성과 백그라운드 타이머 동작은 현장 시험 필요. PC 전체 오디오를 WASAPI로 분석하며 FFT/AI/DMX/CCTV는 기존 유지.
 
 ## AI 박자 추적 (선택 설치)
 
@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Force models
 
 
 공식 학습 가중치 다운로드: https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N
-공식 폴더에서 **beat_this_live.ckpt** (Large/Zero가 아닌 기본 Live)를 받아 프로젝트의 models/beat_this_live.ckpt로 저장한다. 모델은 Git에 올리지 않는다. 신뢰된 공식 파일만 사용한다. 제한된 PyTorch weights_only 로딩이 거부하면 안전 검사를 해제하지 않고 모델 호환성을 확인한다.
+공식 폴더에서 **beat_this_live.ckpt** (Large/Zero가 아닌 기본 Live)를 받아 프로젝트의 models/beat_this_live.ckpt로 저장한다. 모델은 Git에 올리지 않는다. 신뢰된 공식 파일만 사용한다. Linux PosixPath 메타데이터는 읽기 전용 PurePosixPath로 제한 허용한다. weights_only=True는 유지한다. 다른 타입에서 거부되면 안전 검사를 해제하지 않고 호환성을 확인한다.
 
 실제 모델 초기화 및 추론 확인:
 
@@ -75,6 +75,3 @@ python server.py
 
 실기기 검증: 일반 쇼 → 전체 소등 → YouTube Music 재생 → EQ 101 → 무음 소등 → CCTV URL → 음악 제어. Windows 미디어 API 및 실제 카메라/DMX는 현장 테스트 필요.
 
-### Chrome 보안 설정
-
-YouTube Music 전용 Chrome은 Chromium 샌드박스를 활성화하여 실행한다 (`chromium_sandbox=True`). 실행 실패 시 샌드박스를 비활성화하여 재시도하지 않는다. 업데이트 후 기존 전용 Chrome 창을 종료하고 서버를 재시작한다. 기존 로그인 프로필은 유지한다.

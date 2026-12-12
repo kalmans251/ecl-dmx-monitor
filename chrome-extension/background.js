@@ -1,0 +1,113 @@
+'use strict';
+const BASE='https://music.youtube.com';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let running=false;
+function isMusic(url){try{return new URL(url).origin===BASE}catch(e){return false}}
+function check(cmd){if(!cmd||!Number.isFinite(cmd.expires)||Date.now()/1000>=cmd.expires)throw Error('명령 만료')}
+function safeURL(url,action){
+ const u=new URL(url);
+ if(u.origin!==BASE||u.username||u.password||!['/','/charts','/explore','/library','/search','/playlist','/watch'].includes(u.pathname))throw Error('지원하지 않는 음악 주소');
+ if(action==='track'&&(u.pathname!=='/watch'||!/^[A-Za-z0-9_-]{11}$/.test(u.searchParams.get('v')||'')))throw Error('곡 주소 오류');
+ if(['all','shuffle'].includes(action)&&(u.pathname!=='/playlist'||!/^[A-Za-z0-9_-]{1,150}$/.test(u.searchParams.get('list')||'')))throw Error('재생목록 주소 오류');
+ return u.href;
+}
+async function bridge(cfg,path,body){
+ const r=await fetch('http://127.0.0.1:'+cfg.port+'/api/music-bridge/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Music-Bridge':cfg.token},body:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(5000)});
+ if(!r.ok)throw Error('서버 연결 '+r.status);return r.json();
+}
+async function tabState(id){
+ if(!Number.isInteger(id))return {error:'YouTube Music 탭을 연결하세요'};
+ try{
+   const tab=await chrome.tabs.get(id);
+   if(!isMusic(tab.url))return {error:'연결된 탭이 YouTube Music이 아닙니다'};
+   const r=await chrome.tabs.sendMessage(id,{type:'state'});
+   return r?.state||{error:'음악 탭 상태 확인 불가'};
+ }catch(e){return {error:'음악 탭을 열거나 확장 팝업에서 다시 연결하세요'}}
+}
+async function navigate(id,url,cmd){
+ check(cmd);const tab=await chrome.tabs.get(id);if(!isMusic(tab.url))throw Error('연결된 음악 탭이 변경되었습니다');
+ await chrome.tabs.update(id,{url});
+ const dest=new URL(url);
+ await sleep(350);
+ for(let i=0;i<50;i++){
+   check(cmd);try{
+     const t=await chrome.tabs.get(id);
+     if(!isMusic(t.url)){if(t.status==='complete')throw Error('공식 Chrome에서 로그인 또는 계정 확인 필요')}
+     else{
+       const u=new URL(t.url),match=u.pathname===dest.pathname&&['v','list','q'].every(k=>!dest.searchParams.has(k)||dest.searchParams.get(k)===u.searchParams.get(k));
+       if(t.status==='complete'&&match){
+         const r=await chrome.tabs.sendMessage(id,{type:'state'});
+         if(r?.ok&&isMusic(r.url))return;
+       }
+     }
+   }catch(e){if(String(e.message).includes('로그인'))throw e}
+   await sleep(250)
+ }
+ throw Error('YouTube Music 페이지 로딩 또는 로그인 확인 필요');
+}
+async function browseTab(cfg,url,cmd){
+ let id=cfg.browse;
+ if(Number.isInteger(id)&&id!==cfg.player){try{if(!isMusic((await chrome.tabs.get(id)).url))id=null}catch(e){id=null}}else id=null;
+ if(!id){check(cmd);const t=await chrome.tabs.create({url:BASE+'/',active:false});id=t.id;await chrome.storage.local.set({browse:id});await sleep(500)}
+ await navigate(id,url,cmd);return id;
+}
+async function execute(cfg,cmd){
+ check(cmd);
+ if(cmd.action==='transport'){
+   const valid=['play','pause','next','previous','shuffle_on','shuffle_off','repeat_all','repeat_off'];
+   if(!valid.includes(cmd.media))throw Error('지원하지 않는 명령');
+   const t=await chrome.tabs.get(cfg.player);if(!isMusic(t.url))throw Error('음악 탭 다시 연결 필요');
+   return chrome.tabs.sendMessage(cfg.player,{type:'execute',action:'transport',media:cmd.media,expires:cmd.expires});
+ }
+ const url=safeURL(cmd.url,cmd.action);
+ if(cmd.action==='open'){
+   const id=await browseTab(cfg,url,cmd);check(cmd);await chrome.tabs.update(id,{active:true});return {ok:true};
+ }
+ if(cmd.action==='list'){
+   const id=await browseTab(cfg,url,cmd);check(cmd);return chrome.tabs.sendMessage(id,{type:'execute',action:'list',expires:cmd.expires});
+ }
+ if(!['track','all','shuffle'].includes(cmd.action))throw Error('지원하지 않는 명령');
+ await navigate(cfg.player,url,cmd);check(cmd);
+ return chrome.tabs.sendMessage(cfg.player,{type:'execute',action:cmd.action,expires:cmd.expires});
+}
+async function pump(){
+ if(running)return;running=true;
+ try{
+   const cfg=await chrome.storage.local.get(['port','token','player','browse']);
+   if(!cfg.token||!Number.isInteger(cfg.player))return;
+   const r=await bridge(cfg,'poll',{state:await tabState(cfg.player)});
+   if(!r.command)return;
+   let result;
+   try{result=await execute(cfg,r.command);if(!result||typeof result!=='object')result={ok:false,error:'음악 탭 응답 없음'}}
+   catch(e){result={ok:false,error:String(e.message||e).slice(0,200)}}
+   // Never retry playback commands. A late completion can be rejected by server.
+   await bridge(cfg,'complete',{id:r.command.id,result});
+ }catch(e){/* next heartbeat reports status; no command replay */}
+ finally{running=false}
+}
+chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(sender.id!==chrome.runtime.id)return;
+ if(msg.type==='tick'&&sender.tab&&isMusic(sender.tab.url)){
+   chrome.storage.local.get(['player']).then(c=>{if(sender.tab.id===c.player)pump()});return
+ }
+ if(sender.tab||!sender.url?.startsWith(chrome.runtime.getURL('popup.html')))return;
+ if(msg.type==='pair'){
+   (async()=>{
+     if(!Number.isInteger(msg.port)||msg.port<1||msg.port>65535||typeof msg.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(msg.token))throw Error('서버 포트 또는 pairing token 확인');
+     if(running)throw Error('음악 요청 처리 중');
+     const [active]=await chrome.tabs.query({active:true,currentWindow:true});
+     if(!active||!isMusic(active.url))throw Error('YouTube Music 탭에서 확장 아이콘을 누르세요');
+     const cfg={port:msg.port,token:msg.token,player:active.id};
+     const state=await tabState(active.id);
+     if(state.error)throw Error('음악 탭을 새로고침한 후 다시 연결하세요');
+     await bridge(cfg,'complete',{id:'pair-check',result:{}});await chrome.storage.local.set(cfg);pump();return {ok:true};
+   })().then(respond,e=>respond({error:e.message}));return true
+ }
+ if(msg.type==='unpair'){
+   chrome.storage.local.remove(['token','player','browse']).then(()=>respond({ok:true}));return true
+ }
+});
+chrome.alarms.onAlarm.addListener(a=>{if(a.name==='ecl-heartbeat')pump()});
+chrome.runtime.onInstalled.addListener(()=>chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5}));
+chrome.runtime.onStartup.addListener(()=>chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5}));
+chrome.alarms.create('ecl-heartbeat',{periodInMinutes:.5});

@@ -7,3 +7,5 @@
 .ytmusic-brand{color:#ff4a5a}.song-row{grid-template-columns:22px 35px minmax(0,1fr) 44px}.song-row button{font-size:11px}
 
 .beat-panel{border:1px solid #254357;background:#0b1420;border-radius:9px;padding:10px;display:flex;flex-direction:column;gap:8px}.beat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.beat-grid>div{background:#121929;border-radius:6px;padding:8px;text-align:center;display:flex;flex-direction:column;gap:4px}.beat-grid small{font-size:10px;color:var(--text-sub)}.beat-grid strong{font:700 22px Consolas,monospace;color:var(--neon-blue)}#aiPulse{padding:4px 7px;border:1px solid #2d4658;border-radius:5px}#aiPulse.beat-active{color:#070a12;background:var(--neon-green)}#autoShow{background:#101827;color:var(--text-main);border:1px solid #2d4658;border-radius:5px;padding:4px}
+
+.music-link{display:flex;align-items:center;justify-content:center;flex:1;text-align:center;color:var(--neon-blue);font-size:11px;font-weight:700;text-decoration:none;border:1px solid #2d4658;border-radius:7px;background:#101827;padding:8px}.music-link:hover{border-color:var(--neon-blue)}

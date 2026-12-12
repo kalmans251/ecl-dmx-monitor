@@ -111,7 +111,7 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT/'.ytmusic-chrome-profile')
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat); self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url']); self.stop=threading.Event(); self.media_lock=threading.Lock(); self.media_state={'error':'미디어 세션 연결 대기'}; self.music=YouTubeMusic(ROOT)
     def poll_media(self):
         while not self.stop.is_set():
             try: state=self.music.state()
@@ -141,6 +141,23 @@ def handler(app):
             origin=self.headers.get('Origin')
             if origin and urlsplit(origin).netloc != self.headers.get('Host'): self.reply(403,{'error':'외부 origin 거부'}); return False
             return True
+        def bridge(self,path):
+            # The extension bridge is local only, even when the dashboard is LAN-bound.
+            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                return self.reply(403,{'error':'local bridge only'})
+            host=self.headers.get('Host','')
+            if host not in (f"127.0.0.1:{app.cfg['port']}",f"localhost:{app.cfg['port']}"):
+                return self.reply(403,{'error':'invalid bridge host'})
+            provided=self.headers.get('X-Music-Bridge','')
+            if not provided.isascii() or not hmac.compare_digest(app.music.token,provided):
+                return self.reply(401,{'error':'bridge token mismatch'})
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=262144 or self.headers.get_content_type()!='application/json': raise ValueError('invalid bridge body')
+                payload=json.loads(self.rfile.read(n))
+                result=app.music.poll(payload) if path.endswith('/poll') else app.music.complete(payload)
+                self.reply(200,result)
+            except (ValueError,TypeError,KeyError) as e: self.reply(400,{'error':str(e)[:160]})
         def do_GET(self):
             path=urlsplit(self.path).path
             static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
@@ -155,6 +172,9 @@ def handler(app):
                 return self.reply(200,jpg,'image/jpeg') if jpg else self.reply(503,{'error':'영상 없음'})
             self.reply(404,{'error':'not found'})
         def do_POST(self):
+            path=urlsplit(self.path).path
+            if path in ('/api/music-bridge/poll','/api/music-bridge/complete'):
+                return self.bridge(path)
             if not self.allowed(): return
             try:
                 n=int(self.headers.get('Content-Length','0'))
@@ -188,6 +208,7 @@ def main():
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
+    print(f'Chrome extension pairing token: {app.music.token}',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close(); app.close()

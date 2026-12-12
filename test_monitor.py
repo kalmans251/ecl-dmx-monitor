@@ -6,7 +6,7 @@ from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
 from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode
-from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link
+from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link, clean_state, YouTubeMusic
 class Test(unittest.TestCase):
     def setUp(self):
         self.cfg=json.loads(Path('config.example.json').read_text()); self.cfg['dmx_enabled']=False; self.a=Spectrum(); self.e=Engine(self.cfg,self.a)
@@ -21,6 +21,18 @@ class Test(unittest.TestCase):
         self.assertEqual(music_link('https://music.youtube.com/watch?v=bad'),'')
         for data in ({'chart':'other','action':'open'},{'chart':'charts','action':'playlist','url':'https://example.com'},{'chart':'charts','action':'track','song_id':'bad','catalog':'a'*32},{'chart':'charts','action':'search','query':' '}):
             with self.assertRaises(ValueError): validate_request(data)
+    def test_music_bridge(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            bridge=YouTubeMusic(root)
+            self.assertFalse(bridge.state()['bridge_connected'])
+            self.assertEqual(bridge.poll({'state':{'title':'곡','state':'PLAYING','position':2}}),{'command':None})
+            self.assertTrue(bridge.state()['bridge_connected'])
+            self.assertEqual(bridge.state()['title'],'곡')
+            self.assertEqual(bridge.complete({'id':'unknown','result':{}}),{'accepted':False})
+            self.assertEqual(YouTubeMusic(root).token,bridge.token)
+            bridge.close()
+        self.assertEqual(clean_state({'position':float('nan')})['position'],0)
     def test_catalog(self):
         rows=[{'href':'/watch?v=abcdefghijk','title':'곡','cover':'https://i.ytimg.com/a.jpg'},{'href':'/watch?v=abcdefghijk','title':'중복'},{'href':'/playlist?list=PLtest','title':'목록'},{'href':'https://example.com','title':'잘못된 주소'}]
         songs=normalize_rows(rows)
