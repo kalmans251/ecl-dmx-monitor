@@ -127,8 +127,10 @@ function renderOperation(s){
  $('outputError').textContent=a.error||'';
  const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'')+(p.cache?' · 캐시 '+({ready:'준비',warming:'탐색 중',waiting:'대기'}[p.cache]||p.cache):'')+(p.elapsed_ms!=null?' · '+p.elapsed_ms+' ms':'')+(p.warm_error?' · '+p.warm_error:'');
  const lit=s.dmx_enabled&&!s.sleep_blackout&&s.output_enabled&&s.mode!==0&&!s.dmx_error&&s.output_recent;
- status('opDmx',!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':lit?'활성':'소등 / 대기',lit);
- status('dmxOutput',lit?'활성':s.sleep_blackout?'슬립 소등':!s.output_enabled||s.mode===0?'소등':'대기',lit);
+ const fadeLabel=s.led_fade_phase==='fading_out'?'감소':s.led_fade_phase==='fading_in'?'증가':'';
+ status('opDmx',!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':fadeLabel&&lit?fadeLabel+' '+s.led_fade_percent+'%':lit?'활성':'소등 / 대기',lit);
+ $('ledFadeBrightness').textContent=s.effective_brightness==null?'—':s.effective_brightness+'% / 설정 '+s.brightness+'%';
+ status('dmxOutput',lit?(fadeLabel||'활성'):s.sleep_blackout?'슬립 소등':!s.output_enabled||s.mode===0?'소등':'대기',lit);
  status('opCamera',c.fresh?'온라인':'대기',c.fresh);
  status('opAi',s.beat_ai?.fresh?'추적 중':'대기',!!s.beat_ai?.fresh);
  status('opAudio',a.phase==='fading_out'?'감소 '+(a.volume??'—')+'%':a.phase==='fading_in'?'증가 '+(a.volume??'—')+'%':a.muted===true?'음소거':a.muted===false?'음소거 해제':'미확인',a.muted===false);

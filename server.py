@@ -6,6 +6,7 @@ from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
 from sleep_player import SleepPlayer
+from light_fade import LightFade
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -32,7 +33,7 @@ def eq_color(mode,x,y,t,bands):
 
 class Engine(Show):
     def __init__(self,cfg,audio):
-        super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.output_enabled=True; self.frame_seq=0; self.live_cv=threading.Condition(); self.live_snapshot=None
+        super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.sleep_fade=LightFade(); self.sleep_gain=1.; self.sleep_fade_phase='active'; self.output_enabled=True; self.frame_seq=0; self.live_cv=threading.Condition(); self.live_snapshot=None
     def send(self,data):
         if self.enabled: super().send(data)
     def frame(self,mode,t,brightness,order,flip):
@@ -73,7 +74,12 @@ class Engine(Show):
             with self.tx_lock:
                 with self.lock:
                     self.phase+=min(.2,now-last)*self.speed; mode,t,b,order,flip=self.mode,self.phase,self.brightness,self.order,self.flip[:]
-                data=bytes(512) if self.sleep_blackout or not self.output_enabled else self.frame(mode,t,b,order,flip)
+                # Apply only an outer master-brightness envelope. The selected
+                # effect, beat timing, channel mapping and preset stay unchanged.
+                self.sleep_gain=self.sleep_fade.sample(now)
+                self.sleep_fade_phase=self.sleep_fade.phase(now)
+                self.sleep_blackout=self.sleep_gain<=0.
+                data=bytes(512) if self.sleep_blackout or not self.output_enabled else self.frame(mode,t,b*self.sleep_gain,order,flip)
                 try: self.send(data); self.error=None; self.last_send=time.monotonic()
                 except OSError as e: self.error=str(e)
                 self.latest=data
@@ -84,7 +90,7 @@ class Engine(Show):
         with self.tx_lock, self.lock:
             data=self.latest; order=self.order
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
-            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'universe':self.universe,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
+            return {'mode':self.mode,'output_enabled':self.output_enabled,'sleep_blackout':self.sleep_blackout,'led_fade_phase':self.sleep_fade_phase,'led_fade_percent':round(self.sleep_gain*100),'effective_brightness':round(self.brightness*self.sleep_gain*100) if self.output_enabled and self.mode!=0 and self.enabled and not self.error else 0,'universe':self.universe,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':0 if self.sleep_blackout or not self.output_enabled else AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
         if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict','beat_auto_sync','output_enabled'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3)}
@@ -105,9 +111,9 @@ class Engine(Show):
             if any(k in p for k in ('beat_lead_ms','beat_predict','beat_auto_sync')): self.audio.beat.timing_settings(p.get('beat_lead_ms'),p.get('beat_predict'),p.get('beat_auto_sync'))
             if self.mode==0 or not self.output_enabled:
                 self.latest=bytes(512); self.send(self.latest); self.publish(self.latest,self.order,self.flip)
-    def set_sleep(self,off):
+    def set_sleep(self,off,fade_out=3,fade_in=3,now=None):
         with self.tx_lock:
-            self.sleep_blackout=bool(off)
+            self.sleep_fade.request(bool(off),fade_out,fade_in,time.monotonic() if now is None else now)
     def close(self):
         self.stop.set()
         with self.live_cv:self.live_cv.notify_all()
@@ -174,12 +180,14 @@ class App:
                 op=self.operation.tick(self.detector.state())
                 with self.output_lock:
                     hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep',prepare=op['auto'] and op['sleep_enabled'] and op['mute_sleep'])
-                    out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'])
+                    fade_now=time.monotonic()
+                    out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'],now=fade_now)
                     out['player']=self.player.state()
                     self.output_state=out
-                # Keep the selected light mode until fade-out is finished.
-                # An audio failure must not prevent a requested blackout.
-                self.engine.set_sleep((op['blackout_requested'] and (not op['mute_requested'] or out['phase'] in ('sleep','error'))) or (hold and op['blackout_sleep']))
+                # Both fades share the transition time and configured duration.
+                # The LED stays dark during a pending playback resume. It also
+                # fades independently if audio fading is disabled/unavailable.
+                self.engine.set_sleep(op['blackout_requested'] or (hold and op['blackout_sleep']),op['fade_out'],op['fade_in'],now=fade_now)
                 self.stop.wait(.05)
         finally:
             try:self.output.restore()
