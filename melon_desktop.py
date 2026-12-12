@@ -4,11 +4,12 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from melon_media import desktop_check
 
-ACTIONS=frozenset(("play","pause","stop","next","previous"))
-ALL_ACTIONS=ACTIONS|{"shuffle_on","shuffle_off","repeat_all","repeat_one","repeat_off","seek"}
+ACTIONS=frozenset(("play","pause","next","previous","shuffle_toggle","repeat_toggle"))
+ALL_ACTIONS=ACTIONS|{"stop","shuffle_on","shuffle_off","repeat_all","repeat_one","repeat_off","seek"}
 NAMES={
     "play":{"재생","play"},
     "pause":{"일시정지","일시 정지","일시중지","일시 중지","pause"},
@@ -48,7 +49,7 @@ def parse_result(r):
 def run_worker(action=None):
     cmd=[sys.executable,"-u",str(Path(__file__).resolve()),"--worker"]
     if action: cmd+=["--action",action]
-    r=subprocess.run(cmd,capture_output=True,encoding="utf-8",errors="replace",timeout=10,
+    r=subprocess.run(cmd,capture_output=True,encoding="utf-8",errors="replace",timeout=15,
                      env={**os.environ,"PYTHONIOENCODING":"utf-8"},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     return parse_result(r)
 
@@ -57,6 +58,55 @@ def clean_name(s):
 
 def matches_action(name,action):
     return clean_name(name) in NAMES[action]
+
+def transport_role(name):
+    n=clean_name(name)
+    if matches_action(n,"previous"): return "previous"
+    if matches_action(n,"next"): return "next"
+    if matches_action(n,"pause"): return "pause"
+    if matches_action(n,"play"): return "play"
+    if n in ("셔플","shuffle","셔플 사용 안함","셔플 사용안함","셔플 사용 중","셔플 사용함","셔플 사용 안함, 변경","셔플 사용함, 변경","shuffle on","shuffle off"):
+        return "shuffle_toggle"
+    # This is the playlist repeat, not the separate A-B repeat button.
+    if n.startswith("반복 ") or n in ("반복","전체 반복","한 곡 반복","한곡 반복","repeat","repeat all","repeat one","repeat off"):
+        if not any(x in n for x in ("구간","시작지점","종료지점")): return "repeat_toggle"
+    if n in ("볼륨","음량","음소거","volume","mute","unmute","음소거 해제"): return "volume"
+    return None
+
+def repeat_state(name):
+    n=clean_name(name).replace(" ","")
+    if n in ("반복사용안함,변경","반복사용안함","반복끔","repeatoff"): return "off"
+    if n in ("전체반복","전체반복,변경","반복전체,변경","반복전체","repeatall","반복전체곡,변경"): return "all"
+    if n in ("한곡반복","한곡반복,변경","반복한곡,변경","반복한곡","repeatone"): return "one"
+    return None
+
+def shuffle_state(name):
+    n=clean_name(name).replace(" ","")
+    if n in ("셔플사용안함","셔플사용안함,변경","shuffleoff"): return False
+    if n in ("셔플사용중","셔플사용함","셔플사용함,변경","shuffleon"): return True
+    return None
+
+def find_transport(rows):
+    """Require the unique six-button transport row, with no fixed pixel location."""
+    groups=[]
+    for middle in rows:
+        if middle["role"] not in ("play","pause"): continue
+        l,t,r,b=middle["rect"]
+        w,h=r-l,b-t
+        if min(w,h)<=0: continue
+        cy=(t+b)/2
+        same=[x for x in rows if abs((x["rect"][1]+x["rect"][3])/2-cy)<=max(4,h*.35)
+              and .55*w<=x["rect"][2]-x["rect"][0]<=1.8*w
+              and .55*h<=x["rect"][3]-x["rect"][1]<=1.8*h]
+        same.sort(key=lambda x:x["rect"][0])
+        expected=["shuffle_toggle","previous",middle["role"],"next","repeat_toggle","volume"]
+        for i in range(len(same)-5):
+            group=same[i:i+6]
+            if [x["role"] for x in group]!=expected or group[2] is not middle: continue
+            gaps=[(y["rect"][0]+y["rect"][2]-x["rect"][0]-x["rect"][2])/2 for x,y in zip(group,group[1:])]
+            if any(g<.7*w or g>2.5*w for g in gaps): continue
+            groups.append({x["role"]:x for x in group})
+    return groups[0] if len(groups)==1 else {}
 
 def inspect_uia(action=None):
     state,win,pids=desktop_state(desktop_check())
@@ -67,79 +117,49 @@ def inspect_uia(action=None):
         from pywinauto import Desktop
         root=Desktop(backend="uia").window(handle=win["hwnd"]).wrapper_object()
         if root.element_info.process_id!=win["pid"]: raise RuntimeError("대상 창 프로세스 불일치")
-        state["backend"]="Python UI Automation"
-        matches={k:[] for k in ACTIONS}
-        dump=[]
-        # Chromium/Electron accessibility may be hosted by a renderer process.
-        # Restrict every element to the selected window subtree and Melon Player.exe PIDs.
-        from pywinauto import uia_defines
-        # Inspect the raw tree as well as the normal control tree: custom web
-        # controls need not advertise the Button control type.
-        uia=uia_defines.IUIA()
-        state["root"]={"name":str(root.element_info.name or ""),"class":str(root.element_info.class_name or "")}
-        nodes=root.descendants()
-        state["descendant_count"]=len(nodes)
-        state["tree_view"]="control"
-        if not nodes:
-            try:
-                raw=uia.iuia.RawViewWalker
-                children=[]
-                queue=[root.element_info.element]
-                while queue and len(children)<200:
-                    parent=queue.pop(0)
-                    child=raw.GetFirstChildElement(parent)
-                    while child and len(children)<200:
-                        from pywinauto.uia_element_info import UIAElementInfo
-                        from pywinauto.controls.uiawrapper import UIAWrapper
-                        children.append(UIAWrapper(UIAElementInfo(child)))
-                        queue.append(child)
-                        child=raw.GetNextSiblingElement(child)
-                nodes=children
-                state["tree_view"]="raw"
-                state["descendant_count"]=len(nodes)
-            except Exception as e: state["raw_tree_error"]=str(e)[:300]
-        for node in nodes[:350]:
-            try:
-                el=node.element_info
-                name=str(el.name or "")
-                enabled=bool(node.is_enabled())
-                visible=bool(node.is_visible())
-                pid=el.process_id
+        state["backend"]="Melon transport UIA"
+        def scan(nodes):
+            rows=[]
+            for node in nodes:
                 try:
-                    _=node.iface_invoke
-                    invoke=True
-                except Exception:
-                    invoke=False
-                try: help_text=str(el.element.CurrentHelpText or "")
-                except Exception: help_text=""
-                if len(dump)<200:
-                    dump.append({"name":name,"type":str(el.control_type or ""),"class":str(el.class_name or ""),"id":str(el.automation_id or ""),"help":help_text,"pid":pid,"enabled":enabled,"offscreen":not visible,"invoke":invoke})
-                if pid not in pids or not enabled or not visible or not invoke or el.control_type not in ("Button","Custom"): continue
-                for k in ACTIONS:
-                    if matches_action(name,k): matches[k].append(node)
-            except Exception:
-                continue
-        state["controls"]=dump
-        state["candidate_capabilities"]={k:len(v)==1 for k,v in matches.items()}
-        # Chart rows may expose "재생"; no confirmed transport scope yet.
-        # Keep control disabled until the actual footer controls are identified.
-        state["capabilities"]={k:False for k in ACTIONS}
-        state["control_ready"]=state["capabilities"]["play"] or state["capabilities"]["pause"]
-        # Only an unambiguous single named button is evidence; not proof of playback.
-        if len(matches["pause"])==1 and not matches["play"]:
-            state.update(state="PLAYING",state_source="pause button (inferred)")
-        elif len(matches["play"])==1 and not matches["pause"]:
-            state.update(state="PAUSED",state_source="play button (inferred)")
-        if not state["control_ready"]:
-            state["error"]="멜론 창 인식 성공 · 하단 재생 제어 식별 필요 (melon_transport_scan.py)"
+                    el=node.element_info
+                    if el.control_type!="Button" or el.process_id not in pids: continue
+                    name=str(el.name or "")
+                    role=transport_role(name)
+                    if not role: continue
+                    rect=node.rectangle()
+                    if not node.is_visible() or rect.width()<=0 or rect.height()<=0: continue
+                    try: invoke=bool(node.iface_invoke)
+                    except Exception: invoke=False
+                    rows.append({"name":name,"role":role,"rect":[rect.left,rect.top,rect.right,rect.bottom],"enabled":bool(node.is_enabled()),"invoke":invoke,"node":node})
+                except Exception: continue
+            return rows
+        # Never truncate the chart tree before reaching the right-side transport.
+        rows=scan(root.descendants(control_type="Button"))
+        group=find_transport(rows)
+        if not group:
+            rows=scan(root.descendants())
+            group=find_transport(rows)
+        state["controls"]=[{k:v for k,v in row.items() if k!="node"} for row in (group.values() if group else rows[:50])]
+        state["capabilities"]={k:k in group and group[k]["enabled"] and group[k]["invoke"] for k in ACTIONS}
+        state["control_ready"]=bool(group) and (state["capabilities"]["play"] or state["capabilities"]["pause"])
+        state["transport_found"]=bool(group)
+        if group:
+            state["state"]="PLAYING" if "pause" in group else "PAUSED"
+            state["state_source"]="transport button (inferred)"
+            state["shuffle"]=shuffle_state(group["shuffle_toggle"]["name"])
+            state["repeat"]=repeat_state(group["repeat_toggle"]["name"])
+        else:
+            state["error"]="멜론 창 인식 성공 · 고유 재생 버튼 그룹 미확인"
         if not action: return state
-        if not state["capabilities"].get(action): raise RuntimeError("해당 명령의 활성 접근성 버튼이 유일하지 않습니다.")
-        target=matches[action][0]
-        el=target.element_info
-        if el.process_id not in pids or el.control_type not in ("Button","Custom") or not target.is_enabled() or not target.is_visible() or not matches_action(el.name,action):
-            raise RuntimeError("버튼 상태 변경")
+        if action in ("play","pause") and group and state["state"]==("PLAYING" if action=="play" else "PAUSED"):
+            return {"accepted":True,"message":"버튼 표시상 이미 요청한 상태입니다.","state":state["state"]}
+        if not state["capabilities"].get(action): raise RuntimeError("멜론 재생 그룹의 활성 버튼을 확인하지 못했습니다.")
+        row=group[action]; target=row["node"]; el=target.element_info
+        if el.process_id not in pids or el.control_type!="Button" or not target.is_enabled() or not target.is_visible() or transport_role(el.name)!=action:
+            raise RuntimeError("재생 버튼 상태 변경")
         target.iface_invoke.Invoke()
-        return {"accepted":True,"message":"멜론 접근성 버튼 호출 완료 · 실제 상태 확인 필요"}
+        return {"accepted":True,"message":"멜론 재생 버튼 호출 완료 · 실제 상태 확인 필요","action":action,"button":row["name"]}
     except Exception as e:
         if action: raise
         state["error"]=f"{type(e).__name__}: {e}"[:800]
@@ -150,7 +170,7 @@ def query(configured="",action=None,value=None):
     if action and action not in ACTIONS: raise RuntimeError("현재 UI Automation에서 지원하지 않는 명령")
     try: return run_worker(action)
     except (subprocess.TimeoutExpired,ValueError,OSError,RuntimeError) as e:
-        error=("UI Automation 10초 응답 시간 초과" if isinstance(e,subprocess.TimeoutExpired) else "UI Automation 오류: "+str(e))[:800]
+        error=("UI Automation 15초 응답 시간 초과" if isinstance(e,subprocess.TimeoutExpired) else "UI Automation 오류: "+str(e))[:800]
         if action: raise RuntimeError(error+" · 실제 상태 확인 후 다시 요청") from e
         return title_fallback(error)
 
@@ -158,13 +178,23 @@ def main():
     p=argparse.ArgumentParser(description="Melon UI Automation read-only diagnostic")
     p.add_argument("--worker",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--action",choices=sorted(ACTIONS),help=argparse.SUPPRESS)
+    p.add_argument("--test-action",choices=sorted(ACTIONS),help="Send one explicit transport command and read status again")
     p.add_argument("--legacy-check",action="store_true",help="Read-only previous PowerShell diagnostic, including stderr")
     args=p.parse_args()
     if args.worker:
         try: print(json.dumps(inspect_uia(args.action),ensure_ascii=False),flush=True); return 0
         except Exception as e: print(json.dumps({"error":f"{type(e).__name__}: {e}"},ensure_ascii=False),flush=True); return 1
     if args.action: p.error("diagnostic is read-only")
-    print("ECL Melon desktop diagnostic v5",flush=True)
+    print("ECL Melon desktop transport v7",flush=True)
+    if args.test_action:
+        try:
+            print(json.dumps({"command":query(action=args.test_action)},ensure_ascii=False,indent=2),flush=True)
+            time.sleep(.5)
+            print(json.dumps({"after":query()},ensure_ascii=False,indent=2),flush=True)
+            return 0
+        except Exception as e:
+            print(json.dumps({"error":str(e)},ensure_ascii=False),flush=True)
+            return 1
     if args.legacy_check:
         try:
             r=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-File",str(Path(__file__).with_name("melon_uia.ps1")),"-Action","status"],capture_output=True,encoding="utf-8",errors="replace",timeout=8)
