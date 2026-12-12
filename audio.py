@@ -2,56 +2,100 @@ import asyncio, math, threading, time
 import numpy as np
 
 EDGES = [20,60,120,250,500,1000,2000,4000,6000,10000,20000]
+FFT_SIZE=4096
+FFT_HOP=1024
+DISPLAY_BANDS=128
+
+def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
+    """Near-logarithmic, nonempty FFT-bin intervals; not interpolated bars."""
+    freqs=np.fft.rfftfreq(n,1/rate)
+    first=int(np.searchsorted(freqs,20))
+    end=int(np.searchsorted(freqs,min(20000.,rate/2),side="right"))
+    if end-first<count: raise ValueError("FFT frequency bins insufficient")
+    desired=np.searchsorted(freqs,np.geomspace(20,min(20000.,rate/2),count+1))
+    edges=[first]
+    for i in range(1,count):
+        edges.append(max(edges[-1]+1,min(int(desired[i]),end-(count-i))))
+    return np.array(edges+[end],dtype=np.intp)
 
 class Spectrum:
     def __init__(self, beat=None):
         self.beat=beat
-        self.lock = threading.Lock(); self.levels = [0.]*10
-        self.updated = 0.; self.error = '오디오 연결 대기'; self.device = ''; self.gain = 1.
-        self.stop = threading.Event(); self.peak = np.full(10, .001)
-    def analyze(self, samples, rate):
-        n = len(samples)
-        if n < 2: return [0.]*10
-        samples = samples - samples.mean()
-        if np.sqrt(np.mean(samples*samples)) < .00035:
-            self.peak = np.maximum(.001,self.peak*.98)
-            return [0.]*10
-        spec = np.abs(np.fft.rfft(samples*np.hanning(n))) * 4/n
-        freq = np.fft.rfftfreq(n,1/rate)
-        raw = np.array([np.max(spec[(freq>=lo)&(freq<hi)],initial=0.) for lo,hi in zip(EDGES,EDGES[1:])])
-        self.peak = np.maximum(np.maximum(self.peak*.995,raw),.002)
-        out = np.clip(np.sqrt(raw/self.peak)*self.gain,0,1)
-        return np.where(raw<.00015,0,out).tolist()
+        self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
+        self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
+        self.stop=threading.Event(); self.peak=np.full(10,.001); self.detail_peak=np.full(DISPLAY_BANDS,.001)
+        self.rate=0; self.layout=None; self.window=None; self.coarse_edges=None; self.freq=None
+    def prepare(self,n,rate):
+        if self.layout is not None and self.rate==rate and len(self.window)==n:return
+        self.freq=np.fft.rfftfreq(n,1/rate); self.window=np.hanning(n)
+        self.layout=display_edges(rate,n)
+        self.coarse_edges=np.searchsorted(self.freq,EDGES)
+        self.peak=np.full(10,.001); self.detail_peak=np.full(DISPLAY_BANDS,.001)
+        with self.lock: self.rate=rate
+    def analyze_bands(self,samples,rate):
+        n=len(samples)
+        if n<2:return [0.]*10,[0.]*DISPLAY_BANDS
+        self.prepare(n,rate)
+        samples=samples-samples.mean()
+        # Preserve the existing 10-band response and use the same FFT for both views.
+        # Scale decay to the new 75%-overlap hop rather than accelerating it 4x.
+        decay=.995**(FFT_HOP/FFT_SIZE)
+        if np.sqrt(np.mean(samples*samples))<.00035:
+            self.peak=np.maximum(.001,self.peak*(.98**(FFT_HOP/FFT_SIZE)))
+            self.detail_peak=np.maximum(.001,self.detail_peak*(.98**(FFT_HOP/FFT_SIZE)))
+            return [0.]*10,[0.]*DISPLAY_BANDS
+        spec=np.abs(np.fft.rfft(samples*self.window))*4/n
+        raw=np.array([np.max(spec[a:b],initial=0.) for a,b in zip(self.coarse_edges,self.coarse_edges[1:])])
+        e=self.layout
+        detail=np.maximum.reduceat(spec[e[0]:e[-1]],e[:-1]-e[0])
+        self.peak=np.maximum(np.maximum(self.peak*decay,raw),.002)
+        self.detail_peak=np.maximum(np.maximum(self.detail_peak*decay,detail),.002)
+        gain=self.gain
+        coarse=np.where(raw<.00015,0,np.clip(np.sqrt(raw/self.peak)*gain,0,1))
+        fine=np.where(detail<.00015,0,np.clip(np.sqrt(detail/self.detail_peak)*gain,0,1))
+        return coarse.tolist(),fine.tolist()
+    def analyze(self,samples,rate):
+        return self.analyze_bands(samples,rate)[0]
     def get(self):
         with self.lock:
-            fresh = time.monotonic()-self.updated < .5
-            return {'bands':self.levels[:] if fresh else [0.]*10,'device':self.device,'error':self.error,'fresh':fresh}
+            fresh=time.monotonic()-self.updated<.5
+            return {'bands':self.levels[:] if fresh else [0.]*10,'device':self.device,'error':self.error,'fresh':fresh,
+                    'sample_rate':self.rate}
+    def live(self):
+        with self.lock:
+            fresh=time.monotonic()-self.updated<.5
+            return {'bands128':self.detail[:] if fresh else [0.]*DISPLAY_BANDS,'sample_rate':self.rate,
+                    'level':max(self.levels) if fresh else 0.,'fresh':fresh}
     def run(self):
         while not self.stop.is_set():
             try:
                 import pyaudiowpatch as p
                 with p.PyAudio() as audio:
-                    d = audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=1024 if self.beat is not None and self.beat.enabled else 4096
+                    d=audio.get_default_wasapi_loopback(); rate=int(d['defaultSampleRate']); channels=int(d['maxInputChannels']); n=FFT_HOP
                     with audio.open(format=p.paInt16,channels=channels,rate=rate,input=True,input_device_index=d['index'],frames_per_buffer=n) as stream:
-                        with self.lock: self.device=d['name']; self.error=''
+                        with self.lock:self.device=d['name'];self.error=''
                         if self.beat is not None:
-                            try: self.beat.report_capture(stream.get_input_latency())
-                            except (OSError,AttributeError,ValueError): pass
-                        fft_parts=[]; fft_size=0
+                            try:self.beat.report_capture(stream.get_input_latency())
+                            except (OSError,AttributeError,ValueError):pass
+                        samples=np.zeros(FFT_SIZE,dtype=np.float32);filled=0
                         while not self.stop.is_set():
                             raw=stream.read(n,exception_on_overflow=False)
-                            # Analyze RMS-combined stereo spectra via mono average; never save sound.
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
-                            if self.beat is not None: self.beat.push(s,rate)
-                            fft_parts.append(s); fft_size+=len(s)
-                            if fft_size<4096: continue
-                            samples=np.concatenate(fft_parts); fft_parts=[]; fft_size=0
-                            levels=self.analyze(samples,rate)
+                            if self.beat is not None:self.beat.push(s,rate)
+                            k=len(s)
+                            if not k:continue
+                            if k>=FFT_SIZE:samples[:]=s[-FFT_SIZE:]
+                            else:samples[:-k]=samples[k:];samples[-k:]=s
+                            filled=min(FFT_SIZE,filled+k)
+                            if filled<FFT_SIZE:continue
+                            levels,detail=self.analyze_bands(samples,rate)
                             with self.lock:
-                                self.levels=[max(a,b*.62) if a else 0. for a,b in zip(levels,self.levels)]; self.updated=time.monotonic()
+                                self.levels=[max(a,b*(.62**(FFT_HOP/FFT_SIZE))) if a else 0. for a,b in zip(levels,self.levels)]
+                                self.detail=detail
+                                self.updated=time.monotonic()
             except Exception as e:
-                if self.beat is not None: self.beat.invalidate()
-                with self.lock: self.error=str(e)[:160]; self.levels=[0.]*10; self.updated=0
+                if self.beat is not None:self.beat.invalidate()
+                with self.lock:self.error=str(e)[:160];self.levels=[0.]*10;self.detail=[0.]*DISPLAY_BANDS;self.updated=0
                 self.stop.wait(3)
 
 async def media(action='status', app_filter=''):

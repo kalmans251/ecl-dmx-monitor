@@ -31,7 +31,7 @@ def eq_color(mode,x,y,t,bands):
 
 class Engine(Show):
     def __init__(self,cfg,audio):
-        super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.output_enabled=True
+        super().__init__(cfg['artnet_ip'],int(cfg['universe'])); self.audio=audio; self.mode=0; self.brightness=cfg['initial_brightness']/100; self.enabled=cfg['dmx_enabled']; self.latest=bytes(512); self.last_send=0.; self.error=None; self.tx_lock=threading.Lock(); self.sleep_blackout=False; self.output_enabled=True; self.frame_seq=0; self.live_cv=threading.Condition(); self.live_snapshot=None
     def send(self,data):
         if self.enabled: super().send(data)
     def frame(self,mode,t,brightness,order,flip):
@@ -54,6 +54,17 @@ class Engine(Show):
                 a=base-1+(4-y if flip[x] else y)*4
                 for j,ch in enumerate(order): data[a+j]=round(255*brightness*clamp(c['RGBW'.index(ch)]))
         return bytes(data)
+    def publish(self,data,order,flip):
+        # Called while holding tx_lock, after the exact DMX payload has been sent.
+        pixels=[[[data[base-1+(4-y if flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
+        with self.live_cv:
+            self.frame_seq+=1
+            self.live_snapshot={'seq':self.frame_seq,'pixels':pixels,'simulated':not self.enabled,'send_error':bool(self.error)}
+            self.live_cv.notify_all()
+    def wait_frame(self,seq):
+        with self.live_cv:
+            self.live_cv.wait_for(lambda: self.stop.is_set() or (self.live_snapshot is not None and self.live_snapshot['seq']!=seq),timeout=1.)
+            return self.live_snapshot if not self.stop.is_set() else None
     def run(self):
         last=time.monotonic()
         while not self.stop.is_set():
@@ -65,6 +76,7 @@ class Engine(Show):
                 try: self.send(data); self.error=None; self.last_send=time.monotonic()
                 except OSError as e: self.error=str(e)
                 self.latest=data
+                self.publish(data,order,flip)
             if self.audio.beat is not None: self.audio.beat.report_frame(now-last)
             last=now; self.stop.wait(max(0,1/30-(time.monotonic()-now)))
     def state(self):
@@ -91,12 +103,13 @@ class Engine(Show):
             if 'gain' in p: self.audio.gain=p['gain']
             if any(k in p for k in ('beat_lead_ms','beat_predict','beat_auto_sync')): self.audio.beat.timing_settings(p.get('beat_lead_ms'),p.get('beat_predict'),p.get('beat_auto_sync'))
             if self.mode==0 or not self.output_enabled:
-                self.latest=bytes(512); self.send(self.latest)
+                self.latest=bytes(512); self.send(self.latest); self.publish(self.latest,self.order,self.flip)
     def set_sleep(self,off):
         with self.tx_lock:
             self.sleep_blackout=bool(off)
     def close(self):
         self.stop.set()
+        with self.live_cv:self.live_cv.notify_all()
         with self.tx_lock:
             for _ in range(3):
                 try: self.send(bytes(512))
@@ -145,7 +158,7 @@ class App:
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}))
         self.detector=PersonDetector(self.camera); self.output=AudioOutput()
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
-        self.operation_thread=None; self.threads=[]
+        self.operation_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
     def run_operation(self):
         # All endpoint mute ownership lives on this COM-initialized worker.
         com=None
@@ -194,12 +207,28 @@ def handler(app):
             origin=self.headers.get('Origin')
             if origin and urlsplit(origin).netloc != self.headers.get('Host'): self.reply(403,{'error':'외부 origin 거부'}); return False
             return True
+        def live_stream(self):
+            if not app.live_slots.acquire(blocking=False): return self.reply(503,{'error':'실시간 모니터 연결 수 초과'})
+            try:
+                self.connection.settimeout(3.)
+                self.send_response(200); self.send_header('Content-Type','application/x-ndjson; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Connection','close'); self.end_headers(); self.close_connection=True
+                seq=-1
+                while not app.stop.is_set():
+                    frame=app.engine.wait_frame(seq)
+                    if frame is None: continue
+                    if frame['seq']==seq: continue
+                    seq=frame['seq']; audio=app.audio.live(); beat=app.beat.get()
+                    payload={**frame,'fft':audio,'beat':{k:beat.get(k) for k in ('fresh','visual_age_ms','visual_predicted','downbeat')}}
+                    self.wfile.write((json.dumps(payload,separators=(',',':'))+'\n').encode('utf-8')); self.wfile.flush()
+            except (OSError,ConnectionError): pass
+            finally: app.live_slots.release()
         def do_GET(self):
             path=urlsplit(self.path).path
             static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
             if path in static:
                 name,typ=static[path]; return self.reply(200,(ROOT/'static'/name).read_bytes(),typ+'; charset=utf-8')
             if not self.allowed(): return
+            if path=='/api/live': return self.live_stream()
             if path=='/api/state': return self.reply(200,app.state())
             if path=='/api/modes': return self.reply(200,MODES)
             if path=='/api/camera':
