@@ -33,7 +33,7 @@ class Engine(Show):
     def frame(self,mode,t,brightness,order,flip):
         if mode not in EQ_NAMES and mode not in AI_NAMES: return super().frame(mode,t,brightness,order,flip)
         bands=self.audio.get()['bands']; data=bytearray(512)
-        beat=self.audio.beat.get() if mode in AI_NAMES and self.audio.beat is not None else {}
+        beat=self.audio.beat.get(visual=True) if mode in AI_NAMES and self.audio.beat is not None else {}
         for x,base in enumerate(LINE_ADDR):
             for y in range(ROWS):
                 c=beat_color(mode,x,y,beat,bands) if mode in AI_NAMES else eq_color(mode,x,y,t,bands); a=base-1+(4-y if flip[x] else y)*4
@@ -57,16 +57,20 @@ class Engine(Show):
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
             return {'mode':self.mode,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%6 if self.mode==199 else auto_mode(self.audio.beat.get()) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
-        if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain'}: raise ValueError('잘못된 설정')
+        if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3)}
         for k,(lo,hi) in limits.items():
             if k in p and (type(p[k]) not in (int,float) or not math.isfinite(p[k]) or not lo<=p[k]<=hi): raise ValueError(k+' 범위 오류')
+        if 'beat_lead_ms' in p and (type(p['beat_lead_ms']) is not int or not -100<=p['beat_lead_ms']<=150): raise ValueError('AI 타이밍 -100~150 ms')
+        if 'beat_predict' in p and type(p['beat_predict']) is not bool: raise ValueError('AI 예측 설정 오류')
+        if ('beat_lead_ms' in p or 'beat_predict' in p) and self.audio.beat is None: raise ValueError('AI 추적기 없음')
         if 'mode' in p and (type(p['mode']) is not int or p['mode'] not in MODES): raise ValueError('모드 오류')
         with self.tx_lock,self.lock:
             if 'mode' in p: self.mode=p['mode']; self.phase=0.
             if 'speed' in p: self.speed=p['speed']
             if 'brightness' in p: self.brightness=p['brightness']/100
             if 'gain' in p: self.audio.gain=p['gain']
+            if 'beat_lead_ms' in p or 'beat_predict' in p: self.audio.beat.timing_settings(p.get('beat_lead_ms'),p.get('beat_predict'))
             if self.mode==0:
                 self.latest=bytes(512); self.send(self.latest)
     def close(self):

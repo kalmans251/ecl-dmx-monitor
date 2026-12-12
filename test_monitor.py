@@ -5,7 +5,7 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES
 from camera_config import camera_url
-from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode
+from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode, stable_period, render_timing
 from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link, clean_state, YouTubeMusic
 class Test(unittest.TestCase):
     def setUp(self):
@@ -51,6 +51,21 @@ class Test(unittest.TestCase):
         s['age_ms']=221
         self.assertEqual(beat_color(201,0,0,s,[1]*10),BLACK)
         self.assertEqual(auto_mode({'bars':9,'count':33}),202)
+    def test_predictive_timing(self):
+        self.assertIsNone(stable_period([.5,.5]))
+        self.assertIsNone(stable_period([.5,.8,.5,.5]))
+        self.assertEqual(stable_period([.5,.5,.5]),.5)
+        self.assertEqual(render_timing(4,10.,10.1,.5,10.45,40),(4,350.,False))
+        self.assertEqual(render_timing(4,10.,10.1,.5,10.46,40),(5,0.,True))
+        self.assertEqual(render_timing(4,10.,10.1,.5,11.5,40)[0],5)
+        self.assertEqual(render_timing(4,10.,10.1,None,10.5,40)[0],4)
+        self.assertEqual(render_timing(4,10.,10.1,.5,10.55,-100)[0],4)
+        self.assertEqual(render_timing(4,10.,10.1,.5,10.61,-100)[0],5)
+        tracker=BeatTracker()
+        tracker.timing_settings(80,False)
+        self.assertEqual(tracker.get()['lead_ms'],80)
+        self.assertFalse(tracker.get()['predict_enabled'])
+        self.assertFalse(tracker.get()['fresh'])
     def test_neural_peak_decoding(self):
         b=np.zeros(150); d=np.zeros(150); b[141]=.92; d[141]=.8; b[149]=1
         self.assertEqual(recent_peaks(b,d,.65,1),[(142,.92,.8,True)])

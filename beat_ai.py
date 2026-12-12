@@ -110,6 +110,25 @@ def recent_peaks(b,d,threshold,shift=1):
             out.append((i+shift,float(b[i]),float(d[i]),bool(d[i]>=.55)))
     return out
 
+def stable_period(intervals):
+    """Predict only with a consistent run of confirmed neural beat intervals."""
+    if len(intervals)<3: return None
+    recent=list(intervals)[-4:]
+    period=median(recent)
+    if not .25<=period<=1.2: return None
+    if any(abs(gap-period)>max(.035,period*.10) for gap in recent): return None
+    return period
+
+def render_timing(count,confirmed_at,visual_at,period,now,lead_ms):
+    """One-beat lookahead, never free-running. All times are monotonic."""
+    if not count or not confirmed_at or not visual_at: return count,None,False
+    if period is not None:
+        # Positive lead emits the DMX pulse before the estimated audible beat.
+        next_at=confirmed_at+period-lead_ms/1000
+        if now>=next_at:
+            return count+1,round((now-next_at)*1000,1),True
+    return count,round((now-visual_at)*1000,1),False
+
 class BeatTracker:
     def __init__(self,cfg=None,factory=None):
         cfg=cfg or {}
@@ -117,18 +136,20 @@ class BeatTracker:
         self.device=cfg.get("beat_ai_device","cpu")
         self.checkpoint=Path(cfg.get("beat_ai_checkpoint","models/beat_this_live.ckpt"))
         self.threads=int(cfg.get("beat_ai_threads",2)); self.threshold=float(cfg.get("beat_ai_threshold",.65))
+        self.predict_enabled=bool(cfg.get("beat_ai_predict",True)); self.lead_ms=int(cfg.get("beat_ai_lead_ms",40))
+        if not -100<=self.lead_ms<=150: raise ValueError("beat_ai_lead_ms -100~150")
         if not .5<=self.threshold<=.95: raise ValueError("beat_ai_threshold 0.5~0.95")
         self.factory=factory or NeuralModel
         self.lock=threading.Lock(); self.stop=threading.Event(); self.parts=deque()
         self.rate=0; self.size=0; self.total=0; self.generation=0
-        self.end_at=0.; self.last_loud=0.; self.last_infer=0.; self.last_event=0.; self.last_source=None
+        self.end_at=0.; self.last_loud=0.; self.last_infer=0.; self.last_event=0.; self.last_source=None; self.confirmed_at=0.
         self.count=0; self.bars=0; self.beat_in_bar=None; self.downbeat=False
         self.intervals=deque(maxlen=8); self.bpm=None; self.infer_ms=None; self.lag_ms=None
         self.beat_probability=0.; self.downbeat_probability=0.
         self.status="loading" if self.enabled else "disabled"; self.error=""
     def _reset(self):
         self.parts.clear(); self.size=self.total=0; self.generation+=1
-        self.last_loud=self.last_infer=self.last_event=0.; self.last_source=None
+        self.last_loud=self.last_infer=self.last_event=0.; self.last_source=None; self.confirmed_at=0.
         self.count=self.bars=0; self.beat_in_bar=None; self.downbeat=False
         self.intervals.clear(); self.bpm=None; self.beat_probability=self.downbeat_probability=0.; self.lag_ms=None
     def invalidate(self):
@@ -157,17 +178,26 @@ class BeatTracker:
             n=min(len(raw)//hop,150)*hop
             if n<60*hop: return None
             return raw[-n:],self.rate,self.generation,end,self.end_at-trim/self.rate
-    def get(self,now=None):
+    def timing_settings(self,lead_ms=None,predict=None):
+        with self.lock:
+            if lead_ms is not None: self.lead_ms=lead_ms
+            if predict is not None: self.predict_enabled=predict
+
+    def get(self,now=None,visual=False):
         now=time.monotonic() if now is None else now
         with self.lock:
             fresh=self.enabled and self.status=="ready" and now-self.last_infer<.65 and now-self.end_at<.35 and now-self.last_loud<.25
+            period=stable_period(self.intervals) if self.predict_enabled and fresh else None
+            count,age,predicted=render_timing(self.count,self.confirmed_at,self.last_event,period,now,self.lead_ms) if fresh else (0,None,False)
             return {"model":MODEL,"device":self.device,"status":self.status,"error":self.error,"fresh":fresh,
-                    "bpm":self.bpm if fresh else None,"count":self.count if fresh else 0,"bars":self.bars if fresh else 0,
-                    "beat_in_bar":self.beat_in_bar if fresh else None,"downbeat":self.downbeat if fresh else False,
-                    "age_ms":round((now-self.last_event)*1000,1) if fresh and self.last_event else None,
+                    "bpm":self.bpm if fresh else None,"count":count if visual else self.count if fresh else 0,"bars":self.bars if fresh else 0,
+                    "beat_in_bar":self.beat_in_bar if fresh else None,"downbeat":self.downbeat if fresh and not (visual and predicted) else False,
+                    "age_ms":age if visual else round((now-self.last_event)*1000,1) if fresh and self.last_event else None,
                     "beat_probability":round(self.beat_probability,3) if fresh else 0.,
                     "downbeat_probability":round(self.downbeat_probability,3) if fresh else 0.,
-                    "infer_ms":self.infer_ms,"lag_ms":self.lag_ms}
+                    "infer_ms":self.infer_ms,"lag_ms":self.lag_ms,"lead_ms":self.lead_ms,"predict_enabled":self.predict_enabled,
+                    "prediction_locked":period is not None,"visual_predicted":predicted,"visual_age_ms":age,
+                    "visual_count":count}
     def accept(self,peaks,rate,generation,end,end_at,length,now,elapsed):
         with self.lock:
             if generation!=self.generation or now-self.last_loud>.25 or now-self.end_at>.35: return
@@ -180,13 +210,20 @@ class BeatTracker:
                 event_at=end_at-(end/rate-source)
                 lag=now-event_at
                 if not 0<=lag<=.30 or (self.last_source is not None and source-self.last_source<.23): continue
+                previous_period=stable_period(self.intervals) if self.predict_enabled else None
+                scheduled=self.confirmed_at+previous_period-self.lead_ms/1000 if previous_period is not None and self.confirmed_at else None
                 if self.last_source is not None:
                     gap=source-self.last_source
                     if .25<=gap<=1.5:
                         self.intervals.append(gap)
                         if len(self.intervals)>=3: self.bpm=round(60/median(self.intervals),1)
                     else: self.intervals.clear(); self.bpm=None
-                self.last_source=source; self.last_event=now; self.count+=1
+                # If the forecast matches the observed beat, keep its original
+                # pulse origin, rather than re-triggering a second late flash.
+                matched=scheduled is not None and abs(event_at-(scheduled+self.lead_ms/1000))<=max(.045,previous_period*.12)
+                self.last_source=source; self.confirmed_at=event_at
+                self.last_event=scheduled if matched else now
+                self.count+=1
                 self.beat_probability=b; self.downbeat_probability=d
                 self.downbeat=down; self.lag_ms=round(lag*1000,1)
                 if down: self.bars+=1; self.beat_in_bar=1
@@ -215,7 +252,8 @@ class BeatTracker:
             except Exception as e:
                 with self.lock: self.status="error"; self.error=str(e)[:240]; self.last_infer=0.
                 self.stop.wait(.5)
-            self.stop.wait(.06)
+            # Target 25 inference updates/s without adding a fixed 60ms delay.
+            self.stop.wait(max(.005,.04-(time.monotonic()-start)))
 
 if __name__=="__main__":
     # Installation smoke test: real weights and actual neural forward pass.

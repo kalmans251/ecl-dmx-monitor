@@ -17,5 +17,7 @@
   "beat_ai_device": "cpu",
   "beat_ai_checkpoint": "models/beat_this_live.ckpt",
   "beat_ai_threads": 2,
-  "beat_ai_threshold": 0.65
+  "beat_ai_threshold": 0.65,
+  "beat_ai_predict": true,
+  "beat_ai_lead_ms": 40
 }
