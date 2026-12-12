@@ -158,6 +158,7 @@ class App:
                         old={x.get('label'):x.get('cover') for x in self.queue_snapshot.get('items',[]) if x.get('cover')}
                         for row in fresh.get('items',[]):
                             if not row.get('cover') and old.get(row.get('label')): row['cover']=old[row['label']]
+                        fresh['cover_count']=sum(bool(x.get('cover')) for x in fresh.get('items',[]))
                         self.queue_snapshot=fresh
                     next_queue=time.monotonic()+12
                 clock=query_clock()

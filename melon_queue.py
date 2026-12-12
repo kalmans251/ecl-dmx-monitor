@@ -9,6 +9,7 @@ from melon_desktop import desktop_state, PersistentWorker, transport_role, find_
 from melon_media import desktop_check
 
 QUEUE_ID="list-tab-content-song"
+NON_SONG={"","전체선택","전체 선택","선택","모두 선택","곡 목록 전체","곡목록 전체","곡 목록 전체 선택"}
 CLOCK=re.compile(r"(?<![\d:])(?:\d{1,2}:)?\d{1,3}:[0-5]\d(?![\d:])")
 
 def clean(s):
@@ -22,18 +23,23 @@ def time_values(text):
     return [seconds(v) for v in CLOCK.findall(clean(text))]
 
 def timeline_pair(rows, bounds):
-    """Use only clock text immediately above the verified transport row.
-    No estimates, no time text from chart rows or song titles.
-    """
+    """Read actual time strings in the verified transport area."""
     l,t,r,b=bounds
     h=max(1,b-t)
-    nearby=[x for x in rows if x["rect"][0]>=l-h*2 and x["rect"][2]<=r+h
-            and t-h*4<=x["rect"][1]<t and x["rect"][3]<=t+h*.25]
+    nearby=[x for x in rows if x["rect"][0]>=l-3*h and x["rect"][2]<=r+2*h
+            and t-h*8<=x["rect"][1]<t and x["rect"][3]<=t+h*.25]
+    # Explicit elapsed/duration or a pair in a single accessibility field.
+    for x in nearby:
+        s=clean(x["name"])
+        vals=time_values(s)
+        if len(vals)==2 and 0<=vals[0]<=vals[1]<=86400 and vals[1]>0:
+            if re.fullmatch(r"\s*[\d:]+\s*(?:/|·|\s)\s*[\d:]+\s*",s) or (
+                    re.search(r"현재|경과|elapsed|current",s,re.I) and re.search(r"전체|총|duration|total",s,re.I)):
+                return x,x,vals[0],vals[1]
     exact=[]
     for x in nearby:
         s=clean(x["name"])
         if CLOCK.fullmatch(s): exact.append(x)
-    # Deduplicate accessibility text exposed by overlapping wrappers.
     uniq={}
     for x in exact:
         k=(x["name"],tuple(round(v/4) for v in x["rect"]))
@@ -46,10 +52,41 @@ def timeline_pair(rows, bounds):
             ar,zr=a["rect"],z["rect"]
             if zr[0]<=ar[0] or abs((ar[1]+ar[3])-(zr[1]+zr[3]))>h: continue
             p,d=time_values(a["name"])[0],time_values(z["name"])[0]
-            if d>0 and 0<=p<=d<=86400:
-                pairs.append((a,z,p,d))
+            if d>0 and 0<=p<=d<=86400: pairs.append((a,z,p,d))
+    # Prefer the clock row closest to the playback controls, but do not resolve ties.
+    if len(pairs)>1:
+        pairs.sort(key=lambda x: max(x[0]["rect"][3],x[1]["rect"][3]),reverse=True)
+        if max(pairs[0][0]["rect"][3],pairs[0][1]["rect"][3])-max(pairs[1][0]["rect"][3],pairs[1][1]["rect"][3])>h*.5:
+            return pairs[0]
     if len(pairs)==1: return pairs[0]
     return None
+
+def read_fields(row):
+    """Names plus accessible help/value strings; numeric slider percentages are not seconds."""
+    node=row["node"]
+    fields={"name":row["name"]}
+    try:
+        el=node.element_info.element
+        fields["help"]=clean(el.CurrentHelpText)
+    except Exception: pass
+    try: fields["value"]=clean(node.iface_value.CurrentValue)
+    except Exception: pass
+    try: fields["legacy_value"]=clean(node.iface_legacy_iaccessible.CurrentValue)
+    except Exception: pass
+    try:
+        rv=node.iface_range_value
+        fields["range"]=[float(rv.CurrentMinimum),float(rv.CurrentMaximum),float(rv.CurrentValue)]
+    except Exception: pass
+    return fields
+
+def field_clock_rows(row):
+    fields=read_fields(row)
+    out=[]
+    for key in ("name","help","value","legacy_value"):
+        value=fields.get(key,"")
+        if time_values(value):
+            out.append({**row,"name":value,"field":key})
+    return out,fields
 
 def row_metadata(label,names,current_title="",current_artist=""):
     label=clean(label)
@@ -66,7 +103,19 @@ def row_metadata(label,names,current_title="",current_artist=""):
         for n in sorted(texts,key=len,reverse=True):
             if label.startswith(n+" ") and label[len(n)+1:] in texts:
                 title=n;artist=label[len(n)+1:];break
+    # The checkbox can repeat the title before the artist (observed in Melon).
+    if not artist:
+        texts={clean(n) for n in names if clean(n)}
+        for n in sorted(texts,key=len,reverse=True):
+            prefix=n+" "+n+" "
+            if label.startswith(prefix) and label[len(prefix):] in texts:
+                title=n;artist=label[len(prefix):];break
+    if artist:
+        parts=title.split(" ")
+        if len(parts)%2==0 and parts[:len(parts)//2]==parts[len(parts)//2:]:
+            title=" ".join(parts[:len(parts)//2])
     current=bool(current_title and (label==current_title or label==current_title+" "+current_artist or label==current_title+" "+current_artist+" 아티스트 채널"))
+    if not current and current_title and current_artist and title==current_title and artist==current_artist: current=True
     if current: title=current_title;artist=current_artist
     return {"label":label,"title":title,"artist":artist,"current":current}
 
@@ -114,20 +163,15 @@ class MetadataCache:
 
     def scan_clock(self,rows):
         transport=[]
-        clocks=[]
         for x in rows:
             role=transport_role(x["name"]) if x["type"]=="Button" else None
-            isclock=x["type"] in ("Text","Custom","Slider","Edit") and bool(time_values(x["name"]))
-            if not role and not isclock: continue
+            if not role: continue
             r=rect_of(x)
             if not r: continue
-            if role:
-                try:
-                    if not x["node"].is_visible(): continue
-                except Exception: continue
-                transport.append({**x,"role":role,"rect":r})
-            elif isclock:
-                clocks.append({**x,"rect":r})
+            try:
+                if not x["node"].is_visible(): continue
+            except Exception: continue
+            transport.append({**x,"role":role,"rect":r})
         group=find_transport(transport)
         self.clock_nodes=[]
         self.clock_bounds=None
@@ -135,14 +179,26 @@ class MetadataCache:
         bounds=[min(x["rect"][0] for x in group.values()),min(x["rect"][1] for x in group.values()),
                 max(x["rect"][2] for x in group.values()),max(x["rect"][3] for x in group.values())]
         self.clock_bounds=bounds
+        l,t,r,b=bounds;h=b-t
+        clocks=[];diagnostics=[]
+        for x in rows:
+            if x["type"] not in ("Text","Custom","Slider","Edit","Button","Group","ProgressBar","Hyperlink"): continue
+            # Avoid expensive property reads for unrelated chart items.
+            if x["type"] not in ("Slider","ProgressBar") and not (time_values(x["name"]) or re.search(r"시간|재생 위치|진행|duration|elapsed|seek|progress|time",x["name"]+" "+x["id"],re.I)):
+                continue
+            rect=rect_of(x)
+            if not rect or not (l-3*h<=rect[0]<=r+2*h and t-8*h<=rect[1]<=b+h): continue
+            row={**x,"rect":rect}
+            entries,fields=field_clock_rows(row)
+            clocks.extend(entries)
+            if len(diagnostics)<40:
+                diagnostics.append({"type":x["type"],"id":x["id"],"rect":rect,**fields})
         pair=timeline_pair(clocks,bounds)
-        h=bounds[3]-bounds[1]
-        candidates=[{"name":x["name"],"type":x["type"],"rect":x["rect"]} for x in clocks if
-                    bounds[0]-2*h<=x["rect"][0]<=bounds[2]+h and bounds[1]-4*h<=x["rect"][1]<=bounds[3]][:20]
-        if not pair: return {"clock_candidates":candidates,"timeline_error":"시간 표시 두 개를 확실히 식별하지 못했습니다."}
+        if not pair:
+            return {"clock_candidates":diagnostics,"timeline_error":"실제 시간값 미확인 · 접근성 이름/Value/HelpText/RangeValue 확인"}
         a,z,p,d=pair
-        self.clock_nodes=[a["node"],z["node"]]
-        return {"position":p,"duration":d,"clock_candidates":candidates}
+        self.clock_nodes=[(a["node"],a["field"]),(z["node"],z["field"])]
+        return {"position":p,"duration":d,"clock_candidates":diagnostics}
 
     def read_clock(self):
         if not self.win or len(self.clock_nodes)!=2: return {}
@@ -159,12 +215,13 @@ class MetadataCache:
             if title.value!=self.win["title"]:
                 self.clock_nodes=[];return {}
             rows=[]
-            for n in self.clock_nodes:
+            for n,field in self.clock_nodes:
                 x=info(n,self.pids)
                 if not x or not n.is_visible(): raise RuntimeError("시간 요소 변경")
                 r=rect_of(x)
                 if not r: raise RuntimeError("시간 위치 없음")
-                rows.append({**x,"rect":r})
+                fields=read_fields(x)
+                rows.append({**x,"rect":r,"name":fields.get(field,"")})
             pair=timeline_pair(rows,self.clock_bounds)
             if not pair: raise RuntimeError("시간 표시 변경")
             return {"position":pair[2],"duration":pair[3],"title":self.title,"artist":self.artist,"sampled_at":time.time()}
@@ -187,7 +244,7 @@ class MetadataCache:
         result["panel_children"]=len(children)
         # Some Chromium versions expose queue content as a sibling instead of child.
         # Only use geometry fallback when both the exact panel and right-side row are known.
-        boxes=[x for x in children if x["type"]=="CheckBox" and x["name"] not in ("","전체선택","전체 선택","선택","모두 선택")]
+        boxes=[x for x in children if x["type"]=="CheckBox" and x["name"] not in NON_SONG]
         scope=children
         if not boxes:
             scope=[]
@@ -195,7 +252,7 @@ class MetadataCache:
                 if x["type"] not in ("CheckBox","Text","Hyperlink","Button","Image"): continue
                 r=rect_of(x)
                 if inside(r,pr): scope.append({**x,"rect":r})
-            boxes=[x for x in scope if x["type"]=="CheckBox" and x["name"] not in ("","전체선택","전체 선택","선택","모두 선택")]
+            boxes=[x for x in scope if x["type"]=="CheckBox" and x["name"] not in NON_SONG]
             result["scope"]="panel geometry fallback"
         else: result["scope"]="panel descendants"
         result["checkbox_count"]=len(boxes)
@@ -206,6 +263,8 @@ class MetadataCache:
             r=x.get("rect") or rect_of(x)
             if r: candidates.append({**x,"rect":r})
         items=[]
+        cover_candidates=0
+        cover_visible=0
         for box in boxes[:150]:
             r=box.get("rect") or rect_of(box)
             if not r: continue
@@ -216,18 +275,23 @@ class MetadataCache:
             arts=[x for x in siblings if (x["type"]=="Image" or (x["type"]=="Hyperlink" and x["name"].endswith(" 곡 재생")))
                   and 24<=x["rect"][2]-x["rect"][0]<=100 and 24<=x["rect"][3]-x["rect"][1]<=100
                   and .75<=(x["rect"][2]-x["rect"][0])/(x["rect"][3]-x["rect"][1])<=1.33 and inside(x["rect"],pr)]
-            if arts and inside(r,pr):
-                art=min(arts,key=lambda x:x["rect"][0])
-                encoded=cover_from_visible_element(art["node"],self.win)
-                if encoded: item["cover"]=encoded
+            if arts:
+                cover_candidates+=1
+                if inside(r,pr):
+                    art=min(arts,key=lambda x:x["rect"][0])
+                    try:
+                        if art["node"].is_visible(): cover_visible+=1
+                    except Exception: pass
+                    encoded=cover_from_visible_element(art["node"],self.win)
+                    if encoded: item["cover"]=encoded
             items.append(item)
-        result.update(items=items,total=len(items),cover_count=sum(bool(x.get("cover")) for x in items),
+        result.update(items=items,total=len(items),cover_candidates=cover_candidates,cover_visible=cover_visible,cover_count=sum(bool(x.get("cover")) for x in items),
                       error="" if items else "재생목록 영역은 인식됐지만 곡 체크박스가 없거나 읽을 수 없습니다.")
         return result
 
 def cover_from_visible_element(element,win):
-    """Capture only a small album rectangle from the actual foreground Melon window.
-    No full desktop captures, no network fetching or fabricated art.
+    """Read only a confirmed visible album rectangle from the Melon window.
+    The window need not be foreground, but every sampled point must be unobscured.
     """
     try:
         import ctypes
@@ -235,19 +299,22 @@ def cover_from_visible_element(element,win):
         from PIL import ImageGrab
         import io,base64
         user=ctypes.WinDLL("user32",use_last_error=True)
-        user.GetForegroundWindow.restype=w.HWND
         user.WindowFromPoint.argtypes=[w.POINT]
         user.WindowFromPoint.restype=w.HWND
         user.GetAncestor.argtypes=[w.HWND,w.UINT]
         user.GetAncestor.restype=w.HWND
+        user.IsWindow.argtypes=[w.HWND]
+        user.IsIconic.argtypes=[w.HWND]
         hwnd=win["hwnd"]
-        if user.GetForegroundWindow()!=hwnd or not element.is_visible(): return None
+        if not user.IsWindow(hwnd) or user.IsIconic(hwnd) or not element.is_visible(): return None
         r=element.rectangle()
         if not (24<=r.width()<=100 and 24<=r.height()<=100): return None
-        for x,y in [(r.left+1,r.top+1),(r.right-2,r.top+1),(r.left+1,r.bottom-2),(r.right-2,r.bottom-2),((r.left+r.right)//2,(r.top+r.bottom)//2)]:
-            if user.GetAncestor(user.WindowFromPoint(w.POINT(x,y)),2)!=hwnd: return None
+        points=[(r.left+1+round((r.width()-3)*i/4),r.top+1+round((r.height()-3)*j/4)) for i in range(5) for j in range(5)]
+        def unobscured():
+            return all(user.GetAncestor(user.WindowFromPoint(w.POINT(x,y)),2)==hwnd for x,y in points)
+        if not unobscured(): return None
         image=ImageGrab.grab(bbox=(r.left,r.top,r.right,r.bottom),all_screens=True).convert("RGB")
-        if user.GetForegroundWindow()!=hwnd: return None
+        if not unobscured(): return None
         image.thumbnail((72,72))
         out=io.BytesIO();image.save(out,"JPEG",quality=72)
         return base64.b64encode(out.getvalue()).decode("ascii")
@@ -287,7 +354,7 @@ def serve():
 if __name__=="__main__":
     if "--serve-worker" in sys.argv: serve()
     else:
-        print("ECL Melon queue / timeline diagnostic v2",flush=True)
+        print("ECL Melon queue / timeline diagnostic v3",flush=True)
         result=query_queue();result["timeline"]=query_clock()
         # Keep diagnostics compact: no base64 artwork.
         for row in result.get("items",[]): row["has_cover"]=bool(row.pop("cover",None))

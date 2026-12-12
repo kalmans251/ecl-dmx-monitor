@@ -14,6 +14,12 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(r["title"],"With")
         self.assertEqual(r["artist"],"RESCENE (리센느)")
         self.assertTrue(row_metadata("With RESCENE (리센느)",[],"With","RESCENE (리센느)")["current"])
+    def test_combined_time(self):
+        rows=[{"name":"00:12 / 02:20","rect":[1152,375,1440,393]}]
+        self.assertEqual(timeline_pair(rows,[1152,401,1448,438])[2:],(12,140))
+    def test_duplicate_title(self):
+        r=row_metadata("Storm Storm Artist",["Storm","Artist"])
+        self.assertEqual((r["title"],r["artist"]),("Storm","Artist"))
     def test_geometry(self):
         self.assertTrue(inside([1105,728,1126,749],[1091,497,1456,943]))
         self.assertFalse(inside([190,733,212,755],[1091,497,1456,943]))
