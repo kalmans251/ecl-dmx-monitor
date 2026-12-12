@@ -12,8 +12,21 @@ import numpy as np
 
 MODEL="Beat This! Live"
 BLACK=(0.,0.,0.,0.)
-AI_NAMES={201:"AI 비트 스캐너",202:"AI 중앙 확장",203:"AI 수직 커튼",204:"AI 마디 컬러",205:"AI 리듬 펄스",206:"AI 지그재그",207:"AI 하이브리드 EQ",208:"AI 밝기 펄스 (고정 백색)",299:"AI 자동 쇼"}
-AI_AUTO=(201,202,203,204,205,206,207,208)
+AI_NAMES={201:"AI 비트 스캐너",202:"AI 중앙 확장",203:"AI 수직 커튼",204:"AI 마디 컬러",205:"AI 리듬 펄스",206:"AI 지그재그",207:"AI 하이브리드 EQ",208:"AI 밝기 펄스 (고정 백색)",209:"FFT 세로 EQ + AI 밝기",210:"FFT 가로 EQ + AI 밝기",299:"AI 자동 쇼"}
+AI_AUTO=(201,202,203,204,205,206,207,208,209,210)
+HYBRID_EQ={209:101,210:107}
+HYBRID_FLOOR=.30
+
+def hybrid_brightness(s):
+    """A global brightness envelope only; FFT geometry and hue are independent.
+
+    A missing or stale AI signal leaves the spectrum at the dim baseline,
+    rather than creating an artificial beat or flashing stale predictions.
+    """
+    age=s.get('age_ms')
+    if not s.get('fresh') or not s.get('count') or age is None or not 0<=age<220:
+        return HYBRID_FLOOR
+    return HYBRID_FLOOR+(1-HYBRID_FLOOR)*(1-age/220)**1.35
 
 def auto_mode(s):
     bars=s.get("bars",0); count=s.get("count",0)

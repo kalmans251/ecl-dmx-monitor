@@ -5,7 +5,7 @@ from effects import Show,NAMES,LINE_ADDR
 from audio import Spectrum
 from server import Engine,EQ_NAMES,eq_color
 from camera_config import camera_url
-from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode, stable_period, render_timing, auto_lead_ms, phase_correct, scheduled_timing
+from beat_ai import BeatTracker, AI_NAMES, beat_color, recent_peaks, auto_mode, stable_period, render_timing, auto_lead_ms, phase_correct, scheduled_timing, hybrid_brightness
 from ytmusic import validate_request, allowed_page, CHARTS, normalize_rows, cover_url, music_link, clean_state, YouTubeMusic
 class Test(unittest.TestCase):
     def setUp(self):
@@ -89,6 +89,40 @@ class Test(unittest.TestCase):
         self.assertTrue(all(any(eq_color(107,x,0,0,bands))==(x>=7) for x in range(10)))
         self.assertTrue(all(not any(eq_color(107,x,1,0,bands)) for x in range(10)))
         self.assertTrue(all(not any(eq_color(107,x,y,0,[0]*10)) for x in range(10) for y in range(5)))
+    def test_fft_ai_brightness_hybrid(self):
+        from unittest.mock import Mock
+        self.assertEqual(hybrid_brightness({}),.30)
+        peak={'fresh':True,'count':1,'bars':1,'age_ms':0}
+        mid=dict(peak,age_ms=110)
+        idle=dict(peak,age_ms=220)
+        self.assertEqual(hybrid_brightness(peak),1.)
+        self.assertGreater(hybrid_brightness(mid),.30)
+        self.assertLess(hybrid_brightness(mid),1.)
+        self.assertEqual(hybrid_brightness(idle),.30)
+        self.assertEqual(hybrid_brightness(dict(peak,fresh=False)),.30)
+        self.a.beat=Mock()
+        self.a.levels=[.6,.4,.8,.2,.1,.5,.3,.7,.9,.2]
+        import time
+        self.a.updated=time.monotonic()
+        for mode,base in ((209,101),(210,107)):
+            self.a.beat.get.return_value=peak
+            full=self.e.frame(mode,0,.6,'RGBW',[False]*10)
+            original=self.e.frame(base,0,.6,'RGBW',[False]*10)
+            self.assertEqual(full,original)
+            self.a.beat.get.return_value=idle
+            dim=self.e.frame(mode,0,.6,'RGBW',[False]*10)
+            self.assertTrue(any(dim))
+            self.assertEqual([v>0 for v in full],[v>0 for v in dim])
+            self.assertTrue(all(abs(d-.30*b)<=1 for d,b in zip(dim,full)))
+            self.a.beat.get.return_value={'fresh':False}
+            self.assertEqual(self.e.frame(mode,0,.6,'RGBW',[False]*10),dim)
+            self.assertEqual(self.e.frame(mode,0,0.,'RGBW',[False]*10),bytes(512))
+        self.a.levels=[0]*10
+        self.a.beat.get.return_value=peak
+        for mode in (209,210):
+            self.assertEqual(self.e.frame(mode,0,.6,'RGBW',[False]*10),bytes(512))
+        self.assertEqual(auto_mode({'bars':65,'count':257}),209)
+        self.assertEqual(auto_mode({'bars':73,'count':289}),210)
     def test_neural_peak_decoding(self):
         b=np.zeros(150); d=np.zeros(150); b[141]=.92; d[141]=.8; b[149]=1
         self.assertEqual(recent_peaks(b,d,.65,1),[(142,.92,.8,True)])

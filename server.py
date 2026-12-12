@@ -6,7 +6,7 @@ from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from camera_config import configure_camera
 from ytmusic import YouTubeMusic, CHARTS
-from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode
+from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
 ROOT=Path(__file__).resolve().parent
 EQ_NAMES={101:'10밴드 스펙트럼',102:'중앙 베이스 확장',103:'상하 대칭 EQ',104:'컬러 웨이브',105:'베이스 커튼',106:'고음 스파클',107:'가로 EQ (좌→우)',199:'음악 자동 쇼'}
@@ -38,9 +38,20 @@ class Engine(Show):
         if mode not in EQ_NAMES and mode not in AI_NAMES: return super().frame(mode,t,brightness,order,flip)
         bands=self.audio.get()['bands']; data=bytearray(512)
         beat=self.audio.beat.get(visual=True) if mode in AI_NAMES and self.audio.beat is not None else {}
+        active=auto_mode(beat) if mode==299 else mode
+        hybrid=HYBRID_EQ.get(active)
+        # Freeze the envelope for the entire DMX frame so every lit pixel
+        # pulses together. FFT still decides which pixels are lit and their hue.
+        pulse=hybrid_brightness(beat) if hybrid is not None else 1.
         for x,base in enumerate(LINE_ADDR):
             for y in range(ROWS):
-                c=beat_color(mode,x,y,beat,bands) if mode in AI_NAMES else eq_color(mode,x,y,t,bands); a=base-1+(4-y if flip[x] else y)*4
+                if hybrid is not None:
+                    c=tuple(v*pulse for v in eq_color(hybrid,x,y,t,bands))
+                elif active in AI_NAMES:
+                    c=beat_color(active,x,y,beat,bands)
+                else:
+                    c=eq_color(active,x,y,t,bands)
+                a=base-1+(4-y if flip[x] else y)*4
                 for j,ch in enumerate(order): data[a+j]=round(255*brightness*clamp(c['RGBW'.index(ch)]))
         return bytes(data)
     def run(self):
@@ -60,7 +71,7 @@ class Engine(Show):
         with self.tx_lock, self.lock:
             data=self.latest; order=self.order
             pixels=[[ [data[base-1+(4-y if self.flip[x] else y)*4+order.index(ch)] for ch in 'RGBW'] for y in range(5)] for x,base in enumerate(LINE_ADDR)]
-            return {'mode':self.mode,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get()) if self.mode==299 and self.audio.beat is not None else self.mode}
+            return {'mode':self.mode,'speed':self.speed,'brightness':round(self.brightness*100),'pixels':pixels,'dmx_error':self.error,'dmx_enabled':self.enabled,'output_recent':time.monotonic()-self.last_send<1,'active_mode':AUTO_MODES[int(self.phase//12)%len(AUTO_MODES)] if self.mode==99 else 101+int(self.phase//12)%7 if self.mode==199 else auto_mode(self.audio.beat.get(visual=True)) if self.mode==299 and self.audio.beat is not None else self.mode}
     def apply(self,p):
         if not isinstance(p,dict) or not p or set(p)-{'mode','speed','brightness','gain','beat_lead_ms','beat_predict','beat_auto_sync'}: raise ValueError('잘못된 설정')
         limits={'speed':(.1,5),'brightness':(0,100),'gain':(.3,3)}
