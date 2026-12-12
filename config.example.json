@@ -27,7 +27,9 @@
     "wake_delay": 2,
     "sleep_delay": 60,
     "mute_sleep": true,
-    "blackout_sleep": true
+    "blackout_sleep": true,
+    "fade_out": 3,
+    "fade_in": 3
   },
   "person_detector": "auto",
   "person_confidence": 0.45

@@ -171,10 +171,13 @@ class App:
         try:
             while not self.stop.is_set():
                 op=self.operation.tick(self.detector.state())
-                self.engine.set_sleep(op['blackout_requested'])
-                out=self.output.update(op['mute_requested'])
-                with self.output_lock:self.output_state=out
-                self.stop.wait(.5)
+                with self.output_lock:
+                    out=self.output.update(op['mute_requested'],op['fade_out'],op['fade_in'])
+                    self.output_state=out
+                # Keep the selected light mode until fade-out is finished.
+                # An audio failure must not prevent a requested blackout.
+                self.engine.set_sleep(op['blackout_requested'] and (not op['mute_requested'] or out['phase'] in ('sleep','error')))
+                self.stop.wait(.05)
         finally:
             try:self.output.restore()
             except Exception:pass
@@ -249,13 +252,16 @@ def handler(app):
                 elif path=='/api/operation': app.operation.apply(p)
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
-                    # Existing PC master volume control; no player-specific API.
-                    if os.name=='nt':
-                        import comtypes
-                        comtypes.CoInitialize()
-                        try: volume(p['value'])
-                        finally: comtypes.CoUninitialize()
-                    else: volume(p['value'])
+                    # Serialize manual changes with the operation fade worker.
+                    with app.output_lock:
+                        if app.operation.snapshot()['mute_requested'] or app.output_state.get('phase')!='active':
+                            raise ValueError('슬립/페이드 중에는 볼륨 변경 불가')
+                        if os.name=='nt':
+                            import comtypes
+                            comtypes.CoInitialize()
+                            try: volume(p['value'])
+                            finally: comtypes.CoUninitialize()
+                        else: volume(p['value'])
                 else: return self.reply(404,{'error':'not found'})
                 self.reply(200,{'ok':True})
             except (ValueError,TypeError,KeyError) as e: self.reply(400,{'error':str(e)[:160]})

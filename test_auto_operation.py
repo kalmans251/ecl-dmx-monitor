@@ -1,5 +1,5 @@
 import unittest
-from auto_operation import Operation
+from auto_operation import Operation, AudioOutput
 
 class OperationTests(unittest.TestCase):
     def test_delay_and_restore(self):
@@ -27,5 +27,35 @@ class OperationTests(unittest.TestCase):
         o=Operation({"auto":True,"sleep_enabled":False})
         o.tick({"fresh":True,"count":0},0)
         self.assertFalse(o.tick({"fresh":True,"count":0},100)["sleeping"])
+
+class FakeEndpoint:
+    def __init__(self,volume=.6,muted=False):self.v=volume;self.m=muted
+    def GetMasterVolumeLevelScalar(self):return self.v
+    def SetMasterVolumeLevelScalar(self,v,ctx):self.v=v
+    def GetMute(self):return self.m
+    def SetMute(self,v,ctx):self.m=bool(v)
+
+class FadeTests(unittest.TestCase):
+    def test_fade_out_and_in(self):
+        ep=FakeEndpoint();a=AudioOutput(lambda:ep)
+        self.assertEqual(a.update(True,now=0)["phase"],"fading_out")
+        self.assertAlmostEqual(a.update(True,now=1.5)["volume"],30)
+        self.assertEqual(a.update(True,now=3)["phase"],"sleep")
+        self.assertTrue(ep.m);self.assertEqual(ep.v,0)
+        self.assertEqual(a.update(False,now=4)["phase"],"fading_in")
+        self.assertFalse(ep.m);self.assertEqual(ep.v,0)
+        a.update(False,now=7);self.assertAlmostEqual(ep.v,.6)
+    def test_reverse(self):
+        ep=FakeEndpoint();a=AudioOutput(lambda:ep)
+        a.update(True,now=0);a.update(True,now=1.5)
+        before=ep.v;a.update(False,now=1.5)
+        self.assertAlmostEqual(before,ep.v)
+        a.update(False,now=3.1);self.assertAlmostEqual(ep.v,.6)
+    def test_preexisting_mute_and_restore(self):
+        ep=FakeEndpoint(muted=True);a=AudioOutput(lambda:ep)
+        a.update(True,now=0);a.update(True,now=3);a.update(False,now=4);a.update(False,now=7)
+        self.assertTrue(ep.m);self.assertAlmostEqual(ep.v,.6)
+        a.update(True,now=8);a.update(True,now=9);a.restore()
+        self.assertTrue(ep.m);self.assertAlmostEqual(ep.v,.6)
 
 if __name__=="__main__": unittest.main()

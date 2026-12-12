@@ -108,7 +108,7 @@ $('outputSwitch').onchange=()=>control({output_enabled:$('outputSwitch').checked
 $('off').onclick=()=>control({mode:0});
 const fields=[['brightness','%'],['speed','×'],['gain','×'],['volume','%']];
 for(const [id,suffix] of fields){const el=$(id);el.oninput=()=>$(id+'Value').textContent=el.value+suffix;el.onchange=async()=>{if(id==='volume'){busy++;try{await api('/api/volume',{value:+el.value});msg('PC 출력 볼륨 설정')}catch(e){msg(e.message)}finally{busy--}}else control({[id]:+el.value})}}
-const opFields={autoEnabled:'auto',sleepEnabled:'sleep_enabled',muteSleep:'mute_sleep',blackoutSleep:'blackout_sleep',wakeDelay:'wake_delay',sleepDelay:'sleep_delay'};
+const opFields={autoEnabled:'auto',sleepEnabled:'sleep_enabled',muteSleep:'mute_sleep',blackoutSleep:'blackout_sleep',wakeDelay:'wake_delay',sleepDelay:'sleep_delay',fadeOut:'fade_out',fadeIn:'fade_in'};
 async function operation(p){opBusy++;try{await api('/api/operation',p);msg('운전 설정 적용')}catch(e){msg(e.message)}finally{opBusy--}}
 for(const [id,key] of Object.entries(opFields))$(id).onchange=()=>operation({[key]:$(id).type==='checkbox'?$(id).checked:+$(id).value});
 $('manualActive').onclick=()=>operation({manual:'active'});
@@ -121,7 +121,7 @@ function renderOperation(s){
  $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'')+(d.warning?' · '+d.warning:'');
  $('personFps').textContent=d.fresh&&d.fps!=null?'검출 '+d.fps+' FPS':'검출 FPS —';
  status('opDetector',d.fresh?'온라인':'대기 / 오류',d.fresh);
- const badge=$('operationBadge');badge.textContent=o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
+ const badge=$('operationBadge');badge.textContent=a.phase==='fading_out'?'● FADING OUT':a.phase==='fading_in'?'● FADING IN':o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
  $('operationReason').textContent=o.reason;$('countdown').textContent=o.remaining==null?'':o.remaining+'초';
  $('outputError').textContent=a.error||'';
  const lit=s.dmx_enabled&&!s.sleep_blackout&&s.output_enabled&&s.mode!==0&&!s.dmx_error&&s.output_recent;
@@ -129,7 +129,7 @@ function renderOperation(s){
  status('dmxOutput',lit?'활성':s.sleep_blackout?'슬립 소등':!s.output_enabled||s.mode===0?'소등':'대기',lit);
  status('opCamera',c.fresh?'온라인':'대기',c.fresh);
  status('opAi',s.beat_ai?.fresh?'추적 중':'대기',!!s.beat_ai?.fresh);
- status('opAudio',a.muted===true?'음소거':a.muted===false?'음소거 해제':'미확인',a.muted===false);
+ status('opAudio',a.phase==='fading_out'?'감소 '+(a.volume??'—')+'%':a.phase==='fading_in'?'증가 '+(a.volume??'—')+'%':a.muted===true?'음소거':a.muted===false?'음소거 해제':'미확인',a.muted===false);
  if(!opBusy){for(const [id,key] of Object.entries(opFields)){const el=$(id);if(document.activeElement===el)continue;if(el.type==='checkbox')el.checked=!!o[key];else{if(![...el.options].some(x=>+x.value===o[key]))el.add(new Option(o[key],o[key]));el.value=o[key]}}}
 }
 const leadLabel=v=>(v>0?'+':'')+v+' ms';
@@ -144,7 +144,7 @@ async function poll(){try{
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
  renderBeat(s.beat_ai);renderOperation(s);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
- $('volume').disabled=s.output.volume==null;
+ $('volume').disabled=s.output.volume==null||s.output.phase!=='active'||s.operation.mute_requested;
  if(!busy){if(document.activeElement!==$('modeSelect'))$('modeSelect').value=s.mode;if(document.activeElement!==$('outputSwitch'))$('outputSwitch').checked=s.output_enabled}
  $('audioStatus').textContent=s.audio.error||(s.audio.fresh?s.audio.device:'오디오 신호 대기');
  status('audioSummary',s.audio.fresh?'수신 중':'대기',s.audio.fresh);status('beatSummary',s.beat_ai?.fresh?'추적 중':'대기',!!s.beat_ai?.fresh);
