@@ -29,14 +29,55 @@ async function mediaCommand(action,value){
 }
 for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>mediaCommand(b.dataset.media);
 $('melonSeek').onchange=()=>mediaCommand('seek',Number($('melonSeek').value));
+let queueItems=[],queueFingerprint='',queuePending=false;
+const queueArtCache=new Map();
+function coverSrc(row){return row?.cover&&/^[A-Za-z0-9+/=]+$/.test(row.cover)&&row.cover.length<30000?'data:image/jpeg;base64,'+row.cover:''}
+function currentRow(row,m){const title=m?.title||'',artist=m?.artist||'';if(!title)return false;return row.title===title&&(!artist||row.artist===artist||row.label===title+' '+artist)||row.label===title+' '+artist||row.label===title+' '+artist+' 아티스트 채널'}
+function renderQueue(m){
+ const list=$('queueList');
+ const key=JSON.stringify([queueItems,m?.title,m?.artist,m?.state]);
+ if(key===queueFingerprint)return;
+ queueFingerprint=key;
+ const scroll=list.scrollTop;
+ list.replaceChildren();
+ if(!queueItems.length){const empty=document.createElement('div');empty.className='queue-empty';empty.textContent='멜론에서 재생목록 탭을 열어주세요.';list.append(empty)}
+ queueItems.forEach((row,i)=>{
+  const active=currentRow(row,m);
+  const el=document.createElement('div');el.className='queue-row'+(active?' current':'');el.setAttribute('role','listitem');if(active)el.setAttribute('aria-current','true');
+  const idx=document.createElement('span');idx.className='queue-index';idx.textContent=i+1;
+  const cover=document.createElement('div');cover.className='queue-cover';cover.textContent='♫';const src=coverSrc(row);if(src){const img=document.createElement('img');img.alt='';img.loading='lazy';img.src=src;cover.append(img)}
+  const meta=document.createElement('div');meta.style.minWidth='0';const title=document.createElement('div');title.className='queue-title';title.textContent=row.title||row.label;title.title=row.label||row.title;const artist=document.createElement('div');artist.className='queue-artist';artist.textContent=row.artist||'가수 정보 미확인';meta.append(title,artist);
+  const indicator=document.createElement('span');indicator.className='queue-now';indicator.textContent=active?(m.state==='PLAYING'?'▮▮':'●'):'';
+  el.append(idx,cover,meta,indicator);list.append(el);
+ });list.scrollTop=scroll;
+ const now=queueItems.find(row=>currentRow(row,m)),src=coverSrc(now),img=$('nowArt');
+ if(src){if(img.getAttribute('src')!==src)img.src=src;img.hidden=false}else{img.hidden=true;img.removeAttribute('src')}
+}
+async function queuePoll(){
+ if(queuePending)return;queuePending=true;
+ try{const r=await api('/api/queue');queueItems=Array.isArray(r.items)?r.items:[];$('queueCount').textContent=queueItems.length+'곡';$('queueStatus').textContent=r.error||'멜론 재생목록 · 표시 전용';renderQueue(state?.media)}
+ catch(e){$('queueStatus').textContent=e.message}
+ finally{queuePending=false}
+}
+$('queueRefresh').onclick=async()=>{try{await api('/api/queue-refresh',{});$('queueStatus').textContent='멜론 목록 갱신 요청';await queuePoll()}catch(e){$('queueStatus').textContent=e.message}};
+$('playToggle').onclick=()=>mediaCommand(state?.media?.state==='PLAYING'?'pause':'play');
+$('eqJump').onclick=()=>$('analysisPanel').scrollIntoView({behavior:'smooth',block:'start'});
+$('settingsJump').onclick=()=>setToken();
+for(const a of document.querySelectorAll('.sidebar a'))a.onclick=()=>{document.querySelectorAll('.sidebar a').forEach(b=>b.classList.toggle('active',a===b))};
+setInterval(queuePoll,3000);queuePoll();
 function renderMedia(m){
  if(!m)return;
+ renderQueue(m);
+ const playing=m.state==='PLAYING';
+ $('playGlyph').hidden=playing;$('pauseGlyph').hidden=!playing;
+ $('playToggle').disabled=mediaBusy||!m.connected||m.capabilities?.[playing?'pause':'play']!==true;
+ $('playToggle').title=playing?'일시정지':'재생';$('playToggle').setAttribute('aria-label',playing?'일시정지':'재생');
  $('melonStatus').textContent=m.connected?(m.control_ready?'멜론 제어 연결':'멜론 창 인식 · 제어 확인 중'):'미연결';
  $('track').textContent=m.title||'재생곡 정보 없음';$('artist').textContent=m.artist||'';
  $('melonState').textContent=m.connected?({PLAYING:'PLAYING · 재생 중',PAUSED:'PAUSED · 일시정지',STOPPED:'STOPPED · 정지'}[m.state]||m.state||'상태 확인 중'):'세션 대기';
  $('position').textContent=time(m.position);$('duration').textContent=m.duration?time(m.duration):'--:--';
  $('progress').max=m.duration||1;$('progress').value=m.position||0;
- const seek=$('melonSeek');seek.disabled=mediaBusy||!m.connected||!m.capabilities?.seek||!m.duration;
+ const seek=$('melonSeek');seek.disabled=mediaBusy||!m.connected||!m.capabilities?.seek||!m.duration;seek.hidden=seek.disabled;
  if(document.activeElement!==seek){seek.max=m.duration||1;seek.value=m.position||0}
  $('shuffleStatus').textContent='셔플 '+(m.shuffle===true?'ON':m.shuffle===false?'OFF':'상태 미확인');
  $('repeatStatus').textContent='반복 '+({all:'전체',one:'한 곡',off:'OFF'}[m.repeat]||'—');
@@ -56,6 +97,6 @@ $('beatLead').onchange=()=>control({beat_lead_ms:Number($('beatLead').value)});
 $('beatPredict').onchange=()=>control({beat_predict:$('beatPredict').checked});
 $('beatAutoSync').onchange=()=>control({beat_auto_sync:$('beatAutoSync').checked});
 function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAutoSync'))$('beatAutoSync').checked=a.auto_sync!==false;$('beatLead').disabled=a.auto_sync!==false;$('effectiveLead').textContent=a.effective_lead_ms==null?'--':leadLabel(a.effective_lead_ms);$('phaseError').textContent=a.phase_error_ms==null?'--':leadLabel(a.phase_error_ms);if(!busy&&document.activeElement!==$('beatLead')){$('beatLead').value=a.lead_ms??40;$('beatLeadValue').textContent=leadLabel(a.lead_ms??40)}if(!busy&&document.activeElement!==$('beatPredict'))$('beatPredict').checked=a.predict_enabled!==false;$('predictionStatus').textContent=!a.predict_enabled?'검출 후 점등':a.prediction_locked?'예측 동기화':'BPM 안정화 대기';$('aiBpm').textContent=a.bpm??'--';$('aiBeat').textContent=a.beat_in_bar??'--';$('aiBars').textContent=a.fresh?a.bars:'--';const pulse=a.fresh&&a.visual_age_ms!=null&&a.visual_age_ms>=0&&a.visual_age_ms<220;$('aiPulse').textContent=pulse?(a.visual_predicted?'PREDICTED':a.downbeat?'DOWNBEAT':'BEAT'):'BEAT WAIT';$('aiPulse').classList.toggle('beat-active',pulse);$('aiStatus').textContent=a.status+' · '+a.device;$('aiInfer').textContent=a.infer_ms==null?'--':a.infer_ms+' ms';$('aiLag').textContent=a.lag_ms==null?'--':a.lag_ms+' ms';$('aiError').textContent=a.error||(!a.fresh?'AI 입력/박자 대기':'모델 추론 활성');}
-async function poll(){try{state=await api('/api/state');const s=state;renderMedia(s.media);renderBeat(s.beat_ai);for(let x=0;x<10;x++)for(let y=0;y<5;y++){const [r,g,b,w]=s.pixels[x][y],el=$(`p${x}_${y}`),rgb=`rgb(${Math.min(255,r+w)},${Math.min(255,g+w)},${Math.min(255,b+w)})`;el.style.background=rgb;el.style.boxShadow=r+g+b+w?`0 0 10px ${rgb}`:'none'}for(let i=0;i<10;i++)$('band'+i).style.height=(100*s.audio.bands[i])+'%';for(const [id,suffix] of fields){let value=id==='volume'?s.media.volume:s[id];if(value!==undefined&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}$('volume').disabled=s.media.volume===undefined;$('audioStatus').textContent=s.audio.error|| (s.audio.fresh?s.audio.device:'오디오 신호 대기');$('cameraIp').textContent=s.camera_ip;$('cameraStatus').textContent=s.camera.fresh?'영상 수신':'대기';$('cameraMessage').textContent=s.camera.fresh?'':s.camera.error;$('camera').hidden=!s.camera.fresh;$('artnet').textContent=s.artnet_ip+':6454';$('dmxStatus').textContent=!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':s.output_recent?'UDP 송신 중':'대기';$('activeMode').textContent=s.active_mode+' · '+(modes[s.active_mode]||'');for(const b of $('modes').children)b.classList.toggle('active',+b.dataset.mode===s.mode);if(!busy&&$('message').textContent==='연결 대기')msg('서버 연결 정상')}catch(e){msg('서버 연결: '+e.message)}finally{setTimeout(poll,150)}}
+async function poll(){try{state=await api('/api/state');const s=state;$('serverBadge').textContent='● ONLINE';$('serverBadge').classList.remove('offline');renderMedia(s.media);renderBeat(s.beat_ai);for(let x=0;x<10;x++)for(let y=0;y<5;y++){const [r,g,b,w]=s.pixels[x][y],el=$(`p${x}_${y}`),rgb=`rgb(${Math.min(255,r+w)},${Math.min(255,g+w)},${Math.min(255,b+w)})`;el.style.background=rgb;el.style.boxShadow=r+g+b+w?`0 0 10px ${rgb}`:'none'}for(let i=0;i<10;i++)$('band'+i).style.height=(100*s.audio.bands[i])+'%';for(const [id,suffix] of fields){let value=id==='volume'?s.media.volume:s[id];if(value!==undefined&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}$('volume').disabled=s.media.volume===undefined;$('audioStatus').textContent=s.audio.error|| (s.audio.fresh?s.audio.device:'오디오 신호 대기');$('cameraIp').textContent=s.camera_ip;$('cameraStatus').textContent=s.camera.fresh?'영상 수신':'대기';$('cameraMessage').textContent=s.camera.fresh?'':s.camera.error;$('camera').hidden=!s.camera.fresh;$('artnet').textContent=s.artnet_ip+':6454';$('dmxStatus').textContent=!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':s.output_recent?'UDP 송신 중':'대기';$('activeMode').textContent=s.active_mode+' · '+(modes[s.active_mode]||'');for(const b of $('modes').children)b.classList.toggle('active',+b.dataset.mode===s.mode);if(!busy&&$('message').textContent==='연결 대기')msg('서버 연결 정상')}catch(e){$('serverBadge').textContent='● OFFLINE';$('serverBadge').classList.add('offline');msg('서버 연결: '+e.message)}finally{setTimeout(poll,150)}}
 async function cameraPoll(){try{if(state?.camera.fresh){const r=await fetch('/api/camera',{headers:headers()});if(r.ok){const url=URL.createObjectURL(await r.blob());$('camera').src=url;if(cameraUrl)URL.revokeObjectURL(cameraUrl);cameraUrl=url}}}catch(e){}finally{setTimeout(cameraPoll,120)}}
 setInterval(()=>$('clock').textContent=new Date().toLocaleString('ko-KR'),1000);loadModes();poll();cameraPoll();
