@@ -74,3 +74,7 @@ python server.py
 ```
 
 실기기 검증: 일반 쇼 → 전체 소등 → YouTube Music 재생 → EQ 101 → 무음 소등 → CCTV URL → 음악 제어. Windows 미디어 API 및 실제 카메라/DMX는 현장 테스트 필요.
+
+### Chrome 보안 설정
+
+YouTube Music 전용 Chrome은 Chromium 샌드박스를 활성화하여 실행한다 (`chromium_sandbox=True`). 실행 실패 시 샌드박스를 비활성화하여 재시도하지 않는다. 업데이트 후 기존 전용 Chrome 창을 종료하고 서버를 재시작한다. 기존 로그인 프로필은 유지한다.

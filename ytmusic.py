@@ -242,7 +242,7 @@ class YouTubeMusic:
                         if context is not None:
                             try: context.close()
                             except Exception: pass
-                        context=pw.chromium.launch_persistent_context(self.profile,channel="chrome",headless=False,viewport=None,timeout=15000)
+                        context=pw.chromium.launch_persistent_context(self.profile,channel="chrome",headless=False,chromium_sandbox=True,viewport=None,timeout=15000)
                         browse=context.pages[0] if context.pages else context.new_page()
                         player=None; catalog=""; songs=[]; playlist=""
                     if browse is None or browse.is_closed():
