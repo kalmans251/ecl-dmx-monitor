@@ -12,3 +12,7 @@ config.json
 models/
 
 .music-bridge-token
+
+learning/
+*.sqlite3-wal
+*.sqlite3-shm

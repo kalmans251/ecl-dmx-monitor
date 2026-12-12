@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
+from music_learning import MusicMemory
 from camera_config import configure_camera
 from beat_ai import BeatTracker, AI_NAMES, beat_color, auto_mode, HYBRID_EQ, hybrid_brightness
 
@@ -153,12 +154,12 @@ class Camera:
 
 class App:
     def __init__(self,cfg):
-        self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
+        self.cfg=cfg; self.beat=BeatTracker(cfg); self.memory=MusicMemory(cfg); self.beat.memory=self.memory; self.audio=Spectrum(self.beat)
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'])
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}))
         self.detector=PersonDetector(self.camera); self.output=AudioOutput()
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
-        self.operation_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
+        self.operation_thread=None; self.memory_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
     def run_operation(self):
         # All endpoint mute ownership lives on this COM-initialized worker.
         com=None
@@ -182,16 +183,19 @@ class App:
     def state(self):
         with self.output_lock: out=self.output_state.copy()
         return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,
-                'output':out,'operation':self.operation.snapshot(),'detection':self.detector.state(),
+                'learning':self.memory.state(),'output':out,'operation':self.operation.snapshot(),'detection':self.detector.state(),
                 'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
-        for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.detector.run,self.run_operation):
+        for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.detector.run,self.run_operation,self.memory.run):
             t=threading.Thread(target=target,daemon=True);t.start();self.threads.append(t)
             if target==self.run_operation:self.operation_thread=t
+            if target==self.memory.run:self.memory_thread=t
     def close(self):
         self.stop.set();self.detector.stop.set();self.audio.stop.set();self.beat.stop.set();self.camera.stop.set()
         if self.operation_thread is not None:self.operation_thread.join(timeout=3)
         self.engine.close()
+        self.memory.stop.set()
+        if self.memory_thread is not None:self.memory_thread.join(timeout=4)
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
@@ -244,6 +248,9 @@ def handler(app):
                 p=json.loads(self.rfile.read(n)); path=urlsplit(self.path).path
                 if path=='/api/control': app.engine.apply(p)
                 elif path=='/api/operation': app.operation.apply(p)
+                elif path=='/api/learning':
+                    if not isinstance(p,dict) or set(p)!={'enabled'}:raise ValueError('학습 설정 오류')
+                    app.memory.set_enabled(p['enabled'])
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
                     # Existing PC master volume control; no player-specific API.
@@ -269,6 +276,8 @@ def main():
     if not 0<=cfg['initial_brightness']<=100 or not 0<=cfg['universe']<=32767: raise SystemExit('설정 범위 오류')
     checkpoint=Path(cfg.get('beat_ai_checkpoint','models/beat_this_live.ckpt'))
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
+    memory_path=Path(cfg.get('music_learning_db','learning/music_memory.sqlite3'))
+    cfg['music_learning_db']=str(memory_path if memory_path.is_absolute() else ROOT/memory_path)
     app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
     try: server.serve_forever()

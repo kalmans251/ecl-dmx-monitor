@@ -28,5 +28,7 @@
     "sleep_delay": 60,
     "mute_sleep": true,
     "blackout_sleep": true
-  }
+  },
+  "music_learning_enabled": true,
+  "music_learning_db": "learning/music_memory.sqlite3"
 }

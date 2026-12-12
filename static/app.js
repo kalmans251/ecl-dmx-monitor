@@ -131,6 +131,19 @@ function renderOperation(s){
  status('opAudio',a.muted===true?'음소거':a.muted===false?'음소거 해제':'미확인',a.muted===false);
  if(!opBusy){for(const [id,key] of Object.entries(opFields)){const el=$(id);if(document.activeElement===el)continue;if(el.type==='checkbox')el.checked=!!o[key];else{if(![...el.options].some(x=>+x.value===o[key]))el.add(new Option(o[key],o[key]));el.value=o[key]}}}
 }
+let learnBusy=false;
+$('learnEnabled').onchange=async()=>{learnBusy=true;try{await api('/api/learning',{enabled:$('learnEnabled').checked});msg('음악 학습 설정 적용')}catch(e){msg(e.message)}finally{learnBusy=false}};
+function renderLearning(l,a){
+ if(!l)return;
+ if(!learnBusy)$('learnEnabled').checked=!!l.enabled;
+ $('learnProfiles').textContent=l.profiles||0;$('learnSessions').textContent=l.sessions||0;
+ $('learnObservations').textContent=l.observations||0;
+ $('learnTrack').textContent=l.profile==null?'음향 지문 식별 대기':'PROFILE-'+String(l.profile).padStart(4,'0');
+ $('learnMatches').textContent='일치 앵커 '+(l.matches||0);$('learnApplied').textContent='보정 '+(l.applied||0)+'회';
+ const applied=a?.memory_support>=2&&l.enabled&&l.mode==='MEMORY READY';
+ status('learnMode',applied?'MEMORY + LIVE AI':l.mode||'LIVE AI',applied);
+ $('learnStatus').textContent=l.error||({waiting:'학습 초기화',disabled:'학습 OFF',listening:'음향 지문 비교 중',recording:'신규 음향 프로필 기록 중',matched:'기존 음향 프로필 식별',error:'학습 오류 · 실시간 AI 유지'}[l.status]||l.status)+(l.dropped?' · 누락 '+l.dropped:'');
+}
 const leadLabel=v=>(v>0?'+':'')+v+' ms';
 $('beatLead').oninput=()=>$('beatLeadValue').textContent=leadLabel(Number($('beatLead').value));
 $('beatLead').onchange=()=>control({beat_lead_ms:Number($('beatLead').value)});
@@ -141,7 +154,7 @@ function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAu
 async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
- renderBeat(s.beat_ai);renderOperation(s);
+ renderBeat(s.beat_ai);renderOperation(s);renderLearning(s.learning,s.beat_ai);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
  $('volume').disabled=s.output.volume==null;
  if(!busy){if(document.activeElement!==$('modeSelect'))$('modeSelect').value=s.mode;if(document.activeElement!==$('outputSwitch'))$('outputSwitch').checked=s.output_enabled}
