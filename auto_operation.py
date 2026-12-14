@@ -2,19 +2,24 @@
 import math
 import threading
 import time
+from operation_schedule import DEFAULT_SCHEDULE, validate as validate_schedule, window as schedule_window, load as load_schedule, save as save_schedule
 
-DEFAULTS={"auto":False,"sleep_enabled":True,"wake_delay":0.3,"sleep_delay":60,"mute_sleep":True,"blackout_sleep":True,"fade_out":3,"fade_in":3}
+DEFAULTS={"auto":False,"sleep_enabled":True,"wake_delay":0.3,"sleep_delay":60,"mute_sleep":True,"blackout_sleep":True,"fade_out":3,"fade_in":3,**DEFAULT_SCHEDULE}
 
 class Operation:
-    def __init__(self,settings=None):
+    def __init__(self,settings=None,schedule_path=None):
         self.lock=threading.RLock()
+        self.schedule_path=schedule_path
         self.settings=DEFAULTS.copy()
+        self.schedule_blocked=False
         self.sleep=False
         self.present_since=None
         self.absent_since=None
         self.reason="수동 운전"
-        self.apply(settings or {})
-    def apply(self,p):
+        # Do not write the default file on startup. Persist only explicit changes.
+        self.apply({**(settings or {}),**(load_schedule(schedule_path) if schedule_path is not None else {})},persist=False)
+        self.schedule_blocked=not schedule_window(self.settings)["schedule_allowed"]
+    def apply(self,p,persist=True):
         if not isinstance(p,dict) or set(p)-set(DEFAULTS)-{"manual"}: raise ValueError("자동 운전 설정 오류")
         for k,v in p.items():
             if k in ("auto","sleep_enabled","mute_sleep","blackout_sleep") and type(v) is not bool: raise ValueError(k+" 설정 오류")
@@ -24,7 +29,13 @@ class Operation:
             if k=="manual" and v not in ("active","sleep"): raise ValueError("수동 운전 명령 오류")
         with self.lock:
             old=self.settings.copy()
-            self.settings.update({k:v for k,v in p.items() if k in DEFAULTS})
+            candidate={**old,**{k:v for k,v in p.items() if k in DEFAULTS}}
+            validate_schedule(candidate)
+            if p.get("manual")=="active" and not schedule_window(candidate)["schedule_allowed"]:
+                raise ValueError("운용 시간 외에는 수동 활성 불가 · 시간 예약을 해제하거나 시간을 변경하세요.")
+            if persist and self.schedule_path is not None and any(candidate[k]!=old[k] for k in DEFAULT_SCHEDULE):
+                save_schedule(self.schedule_path,candidate)
+            self.settings=candidate
             if "manual" in p:
                 self.settings["auto"]=False
                 self.sleep=p["manual"]=="sleep"
@@ -37,9 +48,22 @@ class Operation:
                 self.reason="자동 슬립 비활성"
             if old!=self.settings or "manual" in p:
                 self.present_since=self.absent_since=None
-    def tick(self,det,now=None):
+    def tick(self,det,now=None,wall=None):
         now=time.monotonic() if now is None else now
         with self.lock:
+            schedule=schedule_window(self.settings,wall)
+            if not schedule["schedule_allowed"]:
+                self.schedule_blocked=True
+                self.present_since=self.absent_since=None
+                self.reason="예약 운용 시간 외 · 음악 및 LED 정지"
+                return self.snapshot(now,wall)
+            if self.schedule_blocked:
+                self.schedule_blocked=False
+                self.present_since=self.absent_since=None
+                if self.settings["auto"]:
+                    self.sleep=self.settings["sleep_enabled"]
+                    self.reason="예약 운용 시작 · 사람 감지 대기" if self.sleep else "예약 운용 시작"
+                else:self.reason="예약 운용 시작 · 수동 운전"
             if self.settings["auto"] and self.settings["sleep_enabled"]:
                 if not det.get("fresh"):
                     self.present_since=self.absent_since=None
@@ -56,20 +80,23 @@ class Operation:
                     if not self.sleep and now-self.absent_since>=self.settings["sleep_delay"]:
                         self.sleep=True
                     self.reason="사람 미감지 · 슬립" if self.sleep else "사람 미감지 · 슬립 전환 대기"
-            return self.snapshot(now)
-    def snapshot(self,now=None):
+            return self.snapshot(now,wall)
+    def snapshot(self,now=None,wall=None):
         now=time.monotonic() if now is None else now
         with self.lock:
+            schedule=schedule_window(self.settings,wall)
+            blocked=not schedule["schedule_allowed"]
             remaining=None
-            if self.settings["auto"] and self.settings["sleep_enabled"]:
+            if not blocked and self.settings["auto"] and self.settings["sleep_enabled"]:
                 if self.sleep and self.present_since is not None:
                     remaining=max(0.,round(self.settings["wake_delay"]-(now-self.present_since),1))
                 elif not self.sleep and self.absent_since is not None:
                     remaining=max(0,math.ceil(self.settings["sleep_delay"]-(now-self.absent_since)))
-            return {**self.settings,"sleeping":self.sleep,"mode":"SLEEP" if self.sleep else "ACTIVE" if self.settings["auto"] else "MANUAL",
-                    "reason":self.reason,"remaining":remaining,
-                    "mute_requested":self.sleep and self.settings["mute_sleep"],
-                    "blackout_requested":self.sleep and self.settings["blackout_sleep"]}
+            return {**self.settings,**schedule,"sleeping":blocked or self.sleep,
+                    "mode":"SCHEDULE OFF" if blocked else "SLEEP" if self.sleep else "ACTIVE" if self.settings["auto"] else "MANUAL",
+                    "reason":"예약 운용 시간 외 · 음악 및 LED 정지" if blocked else self.reason,"remaining":remaining,
+                    "mute_requested":blocked or (self.sleep and self.settings["mute_sleep"]),
+                    "blackout_requested":blocked or (self.sleep and self.settings["blackout_sleep"])}
 
 from person_detection import PersonDetector
 

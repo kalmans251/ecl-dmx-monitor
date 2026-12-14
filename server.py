@@ -166,12 +166,16 @@ class Camera:
             self.stop.wait(2)
 
 class App:
-    def __init__(self,cfg):
+    def __init__(self,cfg,schedule_path=None):
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
-        self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}))
+        self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}),schedule_path=schedule_path)
         self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput();self.player=SleepPlayer(bool(cfg.get('sleep_pause_melon',True)))
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
+        # Prevent any LED flash if the server starts outside the allowed window.
+        if not self.operation.snapshot()['schedule_allowed']:
+            self.engine.sleep_fade.request(True,0,0,time.monotonic())
+            self.engine.sleep_gain=0.;self.engine.sleep_blackout=True;self.engine.sleep_fade_phase='sleep'
         self.operation_thread=None; self.threads=[]; self.live_slots=threading.BoundedSemaphore(4)
     def run_operation(self):
         # All endpoint mute ownership lives on this COM-initialized worker.
@@ -186,7 +190,7 @@ class App:
             while not self.stop.is_set():
                 op=self.operation.tick(self.detector.state())
                 with self.output_lock:
-                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep',prepare=op['auto'] and op['sleep_enabled'] and op['mute_sleep'])
+                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep',prepare=op['schedule_enabled'] or (op['auto'] and op['sleep_enabled'] and op['mute_sleep']))
                     fade_now=time.monotonic()
                     out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'],now=fade_now)
                     out['player']=self.player.state()
@@ -194,7 +198,7 @@ class App:
                 # Both fades share the transition time and configured duration.
                 # The LED stays dark during a pending playback resume. It also
                 # fades independently if audio fading is disabled/unavailable.
-                self.engine.set_sleep(op['blackout_requested'] or (hold and op['blackout_sleep']),op['fade_out'],op['fade_in'],now=fade_now)
+                self.engine.set_sleep(op['blackout_requested'] or (hold and (op['blackout_sleep'] or op['schedule_enabled'])),op['fade_out'],op['fade_in'],now=fade_now)
                 self.stop.wait(.05)
         finally:
             try:self.output.restore()
@@ -297,7 +301,7 @@ def main():
     if not 0<=cfg['initial_brightness']<=100 or not 0<=cfg['universe']<=32767: raise SystemExit('설정 범위 오류')
     checkpoint=Path(cfg.get('beat_ai_checkpoint','models/beat_this_live.ckpt'))
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
-    app=App(cfg); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
+    app=App(cfg,schedule_path=path.with_name(path.stem+'.schedule.json')); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass

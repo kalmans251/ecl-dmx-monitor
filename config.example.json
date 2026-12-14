@@ -29,7 +29,10 @@
     "mute_sleep": true,
     "blackout_sleep": true,
     "fade_out": 3,
-    "fade_in": 3
+    "fade_in": 3,
+    "schedule_enabled": false,
+    "schedule_start": "19:00",
+    "schedule_end": "01:00"
   },
   "person_detector": "auto",
   "person_confidence": 0.45,

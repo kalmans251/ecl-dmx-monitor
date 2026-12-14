@@ -12,3 +12,6 @@ config.json
 models/
 
 .music-bridge-token
+
+*.schedule.json
+*.schedule.json.*.tmp

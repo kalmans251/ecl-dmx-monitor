@@ -115,18 +115,41 @@ for(const [id,suffix] of fields){const el=$(id);el.oninput=()=>$(id+'Value').tex
 const opFields={autoEnabled:'auto',sleepEnabled:'sleep_enabled',muteSleep:'mute_sleep',blackoutSleep:'blackout_sleep',wakeDelay:'wake_delay',sleepDelay:'sleep_delay',fadeOut:'fade_out',fadeIn:'fade_in'};
 async function operation(p){opBusy++;try{await api('/api/operation',p);msg('운전 설정 적용')}catch(e){msg(e.message)}finally{opBusy--}}
 for(const [id,key] of Object.entries(opFields))$(id).onchange=()=>operation({[key]:$(id).type==='checkbox'?$(id).checked:+$(id).value});
+let scheduleDirty=false,scheduleSaving=false;
+for(const id of ['scheduleEnabled','scheduleStart','scheduleEnd'])$(id).oninput=()=>{scheduleDirty=true;$('scheduleError').textContent='변경사항 저장 필요'};
+$('scheduleSave').onclick=async()=>{
+ const p={schedule_enabled:$('scheduleEnabled').checked,schedule_start:$('scheduleStart').value,schedule_end:$('scheduleEnd').value};
+ if(!p.schedule_start||!p.schedule_end||p.schedule_start===p.schedule_end){$('scheduleError').textContent='서로 다른 시작/종료 시간을 설정하세요.';return}
+ scheduleSaving=true;$('scheduleSave').disabled=true;
+ try{await api('/api/operation',p);scheduleDirty=false;$('scheduleError').textContent='저장 완료';msg('운용 시간 예약 저장')}
+ catch(e){$('scheduleError').textContent=e.message}
+ finally{scheduleSaving=false;$('scheduleSave').disabled=false}
+};
+function renderSchedule(o){
+ if(!scheduleDirty&&!scheduleSaving){
+  if(document.activeElement!==$('scheduleStart'))$('scheduleStart').value=o.schedule_start;
+  if(document.activeElement!==$('scheduleEnd'))$('scheduleEnd').value=o.schedule_end;
+  if(document.activeElement!==$('scheduleEnabled'))$('scheduleEnabled').checked=o.schedule_enabled;
+ }
+ $('scheduleStatus').textContent=!o.schedule_enabled?'예약 OFF':o.schedule_allowed?'● 운용 가능':'● 시간 외 정지';
+ $('scheduleStatus').classList.toggle('good',o.schedule_enabled&&o.schedule_allowed);
+ $('scheduleInfo').textContent='서버 PC '+(o.schedule_now||'—')+(o.schedule_enabled?' · '+o.schedule_start+'~'+o.schedule_end+(o.schedule_overnight?' (익일)':''):'');
+ $('scheduleNext').textContent=o.schedule_next?'다음 '+o.schedule_next_action+' '+o.schedule_next:'다음 전환 —';
+ $('manualActive').disabled=o.schedule_enabled&&!o.schedule_allowed;
+}
 $('manualActive').onclick=()=>operation({manual:'active'});
 $('manualSleep').onclick=()=>operation({manual:'sleep'});
 function status(id,value,good=false){const el=$(id);el.textContent=value;el.classList.toggle('good',good)}
 function renderOperation(s){
  const o=s.operation,d=s.detection,c=s.camera,a=s.output;
+ renderSchedule(o);
  const people=d.fresh?(d.count>0?d.count+'명 감지':'사람 미감지'):'감지 대기 / 오류';
  status('personBadge',people,d.fresh&&d.count>0);status('opPerson',people,d.fresh&&d.count>0);
  $('personMethod').textContent=d.error||d.method+(d.infer_ms!=null?' · '+d.infer_ms+' ms':'')+(d.warning?' · '+d.warning:'');
  $('personFps').textContent=d.fresh&&d.fps!=null?'검출 '+d.fps+' FPS':'검출 FPS —';
  $('personCount').textContent=d.fresh?d.count:'—';$('personTotal').textContent=d.total_count??0;$('personDevice').textContent='연산 '+(d.device||'—')+' · '+(d.provider||'대기');
  status('opDetector',d.fresh?'온라인':'대기 / 오류',d.fresh);
- const badge=$('operationBadge');badge.textContent=a.player?.phase==='resuming'?'● RESUMING':a.player?.phase==='pausing'?'● PAUSING':a.phase==='fading_out'?'● FADING OUT':a.phase==='fading_in'?'● FADING IN':o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
+ const badge=$('operationBadge');badge.textContent=a.player?.phase==='resuming'?'● RESUMING':a.player?.phase==='pausing'?'● PAUSING':a.phase==='fading_out'?'● FADING OUT':a.phase==='fading_in'?'● FADING IN':o.mode==='SCHEDULE OFF'?'● SCHEDULE OFF':o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
  $('operationReason').textContent=o.reason;$('countdown').textContent=o.remaining==null?'':o.remaining+'초';
  $('outputError').textContent=a.error||'';
  const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'')+(p.cache?' · 캐시 '+({ready:'준비',warming:'탐색 중',waiting:'대기'}[p.cache]||p.cache):'')+(p.elapsed_ms!=null?' · '+p.elapsed_ms+' ms':'')+(p.warm_error?' · '+p.warm_error:'');
