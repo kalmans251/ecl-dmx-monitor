@@ -140,6 +140,11 @@ class AudioOutput:
         new=AudioUtilities.CreateDevice(raw).EndpointVolume
         new_saved=float(new.GetMasterVolumeLevelScalar())
         new_muted=bool(new.GetMute())
+        previous=next((r for r in self.retired if r[0]==key),None)
+        if previous is not None:
+            # A device that becomes default again during sleep still has its
+            # original baseline, not the zero-volume locked value.
+            new_saved=previous[2];new_muted=not previous[3] and new_muted
         old=self.endpoint
         # If changing output mid-sleep, lock the new device before restoring old.
         locked=request or self.phase in ("sleep","fading_in","fading_out")
@@ -149,8 +154,14 @@ class AudioOutput:
             except Exception:
                 if not new_muted:new.SetMute(0,None)
                 raise
+        if previous is not None:self.retired.remove(previous)
         if old is not None and self.saved is not None:
-            self.retired.append((old,self.saved,self.own_mute))
+            # Keep the former endpoint silent until wake, too.
+            try:
+                old.SetMasterVolumeLevelScalar(0.,None)
+                if not old.GetMute():old.SetMute(1,None);self.own_mute=True
+            except Exception:pass
+            self.retired.append((self.device_id,old,self.saved,self.own_mute))
         self.endpoint=new;self.device_id=key
         self.saved=new_saved if locked else None
         self.original_mute=new_muted
@@ -159,11 +170,11 @@ class AudioOutput:
         self.phase="sleep" if locked else "active"
     def restore_retired(self):
         remaining=[]
-        for ep,saved,own in self.retired:
+        for key,ep,saved,own in self.retired:
             try:
                 ep.SetMasterVolumeLevelScalar(saved,None)
                 if own:ep.SetMute(0,None)
-            except Exception:remaining.append((ep,saved,own))
+            except Exception:remaining.append((key,ep,saved,own))
         self.retired=remaining
         self.device_warning="이전 출력 장치 복원 대기" if remaining else ""
     def restore(self):
@@ -196,7 +207,7 @@ class AudioOutput:
         try:
             # Do not create new endpoint objects at every 50 ms while fading.
             self.refresh_endpoint(now,request_mute)
-            self.restore_retired()
+            if not request_mute and self.phase=="active":self.restore_retired()
             if self.endpoint is None:self.endpoint=self.endpoint_factory()
             ep=self.endpoint
             if request_mute!=self.requested:self.begin(request_mute,now,fade_out,fade_in)

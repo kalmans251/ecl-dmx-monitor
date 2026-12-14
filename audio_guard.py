@@ -40,7 +40,11 @@ class SessionMuteGuard:
         self.scanner=scanner or melon_sessions
         self.owned={}
     def step(self,locked):
-        sessions,errors=self.scanner()
+        if not locked and not self.owned:
+            return {"locked":False,"sessions":0,"muted_sessions":0,"owned":0,"ready":True,"error":""}
+        try:sessions,errors=self.scanner()
+        except Exception as e:
+            sessions={};errors=[str(e)[:160]]
         errors=list(errors)
         muted=0
         if locked:
@@ -70,7 +74,7 @@ class SessionMuteGuard:
                     self.owned.pop(key,None)
                 except Exception as e:errors.append("멜론 세션 복원: "+str(e)[:100])
         return {"locked":locked,"sessions":len(sessions),"muted_sessions":muted,
-                "owned":len(self.owned),"ready":not errors and (muted==len(sessions) if locked else not self.owned),
+                "owned":len(self.owned),"ready":(not errors and muted==len(sessions)) if locked else not self.owned,
                 "error":" · ".join(errors)[:240]}
 
 class AudioGuard:

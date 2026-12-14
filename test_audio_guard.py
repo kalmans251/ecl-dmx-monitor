@@ -24,6 +24,14 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(guard_target(True,False,{"phase":"sleep"}))
         self.assertTrue(guard_target(False,True,{"phase":"sleep"}))
         self.assertFalse(guard_target(False,False,{"phase":"sleep"}))
+    def test_release_even_if_scan_fails(self):
+        a=Volume()
+        guard=SessionMuteGuard(lambda:({"a":(a,Session())},[]))
+        guard.step(True)
+        def fail():raise RuntimeError("device scan failed")
+        guard.scanner=fail
+        self.assertTrue(guard.step(False)["ready"])
+        self.assertFalse(a.GetMute())
     def test_error_not_ready(self):
         g=SessionMuteGuard(lambda:({},["error"]))
         self.assertFalse(g.step(True)["ready"])
