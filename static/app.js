@@ -152,7 +152,7 @@ function renderOperation(s){
  const badge=$('operationBadge');badge.textContent=a.player?.phase==='resuming'?'● RESUMING':a.player?.phase==='pausing'?'● PAUSING':a.phase==='fading_out'?'● FADING OUT':a.phase==='fading_in'?'● FADING IN':o.mode==='SCHEDULE OFF'?'● SCHEDULE OFF':o.sleeping?'● SLEEP MODE':o.auto?'● ACTIVE MODE':'● MANUAL MODE';badge.classList.toggle('sleep',o.sleeping);
  $('operationReason').textContent=o.reason;$('countdown').textContent=o.remaining==null?'':o.remaining+'초';
  $('outputError').textContent=a.error||'';
- const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'')+(p.cache?' · 캐시 '+({ready:'준비',warming:'탐색 중',waiting:'대기'}[p.cache]||p.cache):'')+(p.elapsed_ms!=null?' · '+p.elapsed_ms+' ms':'')+(p.warm_error?' · '+p.warm_error:'');
+ const p=a.player||{}; $('playerStatus').textContent='멜론 · '+({pausing:'일시정지 확인 중',resuming:'재생 확인 중',paused:'일시정지 확인',playing:'재생 확인',error:'제어 실패',idle:'전환 대기'}[p.phase]||'대기')+(p.message?' · '+p.message:'')+(p.cache?' · 캐시 '+({ready:'준비',warming:'탐색 중',waiting:'대기'}[p.cache]||p.cache):'')+(p.elapsed_ms!=null?' · '+p.elapsed_ms+' ms':'')+(p.actual?' · 상태 '+p.actual:'')+(p.retry_seconds!=null?' · '+p.retry_seconds+'초 후 재확인':'')+(p.resume_hold?' · 재개 확인까지 음소거 유지':'')+(p.warm_error?' · '+p.warm_error:'');
  const lit=s.dmx_enabled&&!s.sleep_blackout&&s.output_enabled&&s.mode!==0&&!s.dmx_error&&s.output_recent;
  const fadeLabel=s.led_fade_phase==='fading_out'?'감소':s.led_fade_phase==='fading_in'?'증가':'';
  status('opDmx',!s.dmx_enabled?'SIMULATION':s.dmx_error?'송신 오류':fadeLabel&&lit?fadeLabel+' '+s.led_fade_percent+'%':lit?'활성':'소등 / 대기',lit);

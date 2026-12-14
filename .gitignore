@@ -15,3 +15,6 @@ models/
 
 *.schedule.json
 *.schedule.json.*.tmp
+
+*.melon-state.json
+*.melon-state.json.*.tmp

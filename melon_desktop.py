@@ -288,13 +288,16 @@ class TransportCache:
         if group: self.remember(group)
         return group,rows,"discovery"
 
-    def inspect(self,action=None):
+    def inspect(self,action=None,expected=None):
         started=time.monotonic()
         state,win=self.window()
         if win is None:
             if action: raise RuntimeError(state["error"])
             return state
         try:
+            if expected is not None:
+                from melon_sleep_state import identity_of
+                if identity_of(self,state)!=expected:raise RuntimeError("멜론 창/곡 변경 · 명령 취소")
             state["backend"]="Melon transport UIA · persistent"
             group,rows,source=self.transport(win,action)
             state["cache_source"]=source
@@ -317,7 +320,12 @@ class TransportCache:
             row=group[action];target=row["node"];el=target.element_info
             if self.fast_window() is None or el.process_id not in self.pids or el.control_type!="Button" or not target.is_enabled() or not target.is_visible() or transport_role(el.name)!=action:
                 raise RuntimeError("재생 버튼 상태 변경")
-            # Never retry an Invoke whose outcome is ambiguous.
+            if expected is not None:
+                current=self.fast_window()
+                if current is None or current["title"]!=expected["title"] or current["pid"]!=expected["pid"] or current["hwnd"]!=expected["hwnd"]:
+                    raise RuntimeError("멜론 창/곡 변경 · 명령 취소")
+            # Never retry an Invoke whose outcome is ambiguous without
+            # independently re-reading the target state first.
             target.iface_invoke.Invoke()
             return {"accepted":True,"message":"멜론 재생 버튼 호출 완료 · 실제 상태 확인 필요","action":action,"button":row["name"],"elapsed_ms":round((time.monotonic()-started)*1000),"cache_source":source}
         except Exception as e:
