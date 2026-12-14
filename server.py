@@ -6,6 +6,8 @@ from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
 from sleep_player import SleepPlayer
+from audio_guard import AudioGuard
+from operation_controller import guard_target,transition_state
 from light_fade import LightFade
 from bass_beat import MODE as BASS_MODE,bass_pulse
 from camera_config import configure_camera
@@ -171,6 +173,8 @@ class App:
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}),schedule_path=schedule_path)
         self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput();self.player=SleepPlayer(bool(cfg.get('sleep_pause_melon',True)),**({'journal_path':melon_state_path} if melon_state_path is not None else {}))
+        self.guard=AudioGuard(enabled=bool(cfg.get('sleep_melon_session_guard',True)) and os.name=='nt')
+        self.guard_thread=None
         self.output_lock=threading.Lock(); self.output_state=self.output.last.copy()
         # Prevent any LED flash if the server starts outside the allowed window.
         if not self.operation.snapshot()['schedule_allowed'] or (self.player.enabled and self.player.resume_check):
@@ -190,15 +194,27 @@ class App:
             while not self.stop.is_set():
                 op=self.operation.tick(self.detector.state())
                 with self.output_lock:
-                    hold=self.player.tick(op['mute_requested'],self.output_state.get('phase')=='sleep',prepare=op['schedule_enabled'] or (op['auto'] and op['sleep_enabled'] and op['mute_sleep']))
+                    previous=self.output_state
+                    # A failed endpoint must not prevent an actual pause request.
+                    silent=previous.get('phase')=='sleep' or (op['mute_requested'] and previous.get('phase')=='error')
+                    hold=self.player.tick(op['mute_requested'],silent,prepare=op['schedule_enabled'] or (op['auto'] and op['sleep_enabled'] and op['mute_sleep']))
+                    # Keep the master endpoint muted until the independent session
+                    # guard has released its owned mutes after verified playback.
+                    self.guard.request(guard_target(op['mute_requested'],hold,previous))
+                    releasing=not (op['mute_requested'] or hold) and not self.guard.released()
+                    # Initial inactive scan is not a reason to mute a playing PC.
+                    releasing=releasing and (previous.get('phase') in ('sleep','fading_out') or previous.get('guard',{}).get('requested',False))
                     fade_now=time.monotonic()
-                    out=self.output.update(op['mute_requested'] or hold,op['fade_out'],op['fade_in'],now=fade_now)
+                    out=self.output.update(op['mute_requested'] or hold or releasing,op['fade_out'],op['fade_in'],now=fade_now)
+                    self.guard.request(guard_target(op['mute_requested'],hold,out))
                     out['player']=self.player.state()
+                    out['guard']=self.guard.state()
+                    out['transition']=transition_state(op,out,out['guard'])
                     self.output_state=out
                 # Both fades share the transition time and configured duration.
                 # The LED stays dark during a pending playback resume. It also
                 # fades independently if audio fading is disabled/unavailable.
-                self.engine.set_sleep(op['blackout_requested'] or (hold and (op['blackout_sleep'] or op['schedule_enabled'] or self.player.resume_check)),op['fade_out'],op['fade_in'],now=fade_now)
+                self.engine.set_sleep(op['blackout_requested'] or ((hold or releasing) and (op['blackout_sleep'] or op['schedule_enabled'] or self.player.resume_check)),op['fade_out'],op['fade_in'],now=fade_now)
                 self.stop.wait(.05)
         finally:
             try:self.output.restore()
@@ -210,13 +226,16 @@ class App:
                 'bass':self.audio.bass.get(),'output':out,'operation':self.operation.snapshot(),'detection':self.detector.state(),
                 'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
-        for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.detector.run,self.run_operation):
+        for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.detector.run,self.guard.run,self.run_operation):
             t=threading.Thread(target=target,daemon=True);t.start();self.threads.append(t)
             if target==self.run_operation:self.operation_thread=t
+            if target==self.guard.run:self.guard_thread=t
     def close(self):
         self.stop.set();self.detector.stop.set();self.audio.stop.set();self.beat.stop.set();self.camera.stop.set()
         if self.operation_thread is not None:self.operation_thread.join(timeout=3)
         self.player.close()
+        self.guard.close()
+        if self.guard_thread is not None:self.guard_thread.join(timeout=2)
         self.engine.close()
 
 def handler(app):

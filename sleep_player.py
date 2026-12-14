@@ -1,4 +1,4 @@
-"""Melon transport only at sleep/wake edges; no UI polling or metadata worker."""
+"""Persistent Melon transport with bounded sleep-state watchdog."""
 import argparse
 import json
 import queue
@@ -137,7 +137,9 @@ class SleepPlayer:
         self.actual="UNKNOWN";self.retry_at=None;self.hold=False
     def launch(self,action):
         self.pending=action
-        if action!="warm":self.phase="pausing" if action=="pause" else "resuming"
+        if action!="warm":
+            if action=="play":self.phase="resuming"
+            elif self.actual!="PAUSED":self.phase="pausing"
         else:self.last_warm=time.monotonic()
         if action=="pause":self.resume_check=True
         expected=self.owned
@@ -177,9 +179,9 @@ class SleepPlayer:
                     self.resume_check=bool(self.owned)
                     if action!="warm":
                         self.phase=r["state"].lower();self.message=r.get("message","")
-                        # Recheck every 8 seconds in sleep. An external manual
-                        # restart is stopped again, but only after state checks.
-                        self.next_due=now+8 if relevant and sleep else now
+                        # A successful pause becomes a low-rate state watchdog.
+                        # The worker reads actual state before invoking anything.
+                        self.next_due=now+.5 if relevant and sleep else now
             if self.pending:
                 self.hold=not sleep and (self.pending in ("pause","play") or self.resume_check)
                 return self.hold

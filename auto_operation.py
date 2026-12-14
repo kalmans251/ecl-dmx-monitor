@@ -112,6 +112,8 @@ class AudioOutput:
     """
     def __init__(self,endpoint_factory=None):
         self.endpoint_factory=endpoint_factory or self.default_endpoint
+        self.dynamic_endpoint=endpoint_factory is None
+        self.device_id=None;self.last_device_check=-1e9;self.retired=[];self.device_warning=''
         self.endpoint=None
         self.saved=None
         self.original_mute=False
@@ -127,7 +129,45 @@ class AudioOutput:
     def default_endpoint():
         from pycaw.pycaw import AudioUtilities
         return AudioUtilities.GetSpeakers().EndpointVolume
+    def refresh_endpoint(self,now,request):
+        if not self.dynamic_endpoint:return
+        if self.endpoint is not None and now-self.last_device_check<.25:return
+        self.last_device_check=now
+        from pycaw.pycaw import AudioUtilities
+        raw=AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(0,1)
+        key=raw.GetId()
+        if self.endpoint is not None and key==self.device_id:return
+        new=AudioUtilities.CreateDevice(raw).EndpointVolume
+        new_saved=float(new.GetMasterVolumeLevelScalar())
+        new_muted=bool(new.GetMute())
+        old=self.endpoint
+        # If changing output mid-sleep, lock the new device before restoring old.
+        locked=request or self.phase in ("sleep","fading_in","fading_out")
+        if locked:
+            if not new_muted:new.SetMute(1,None)
+            try:new.SetMasterVolumeLevelScalar(0.,None)
+            except Exception:
+                if not new_muted:new.SetMute(0,None)
+                raise
+        if old is not None and self.saved is not None:
+            self.retired.append((old,self.saved,self.own_mute))
+        self.endpoint=new;self.device_id=key
+        self.saved=new_saved if locked else None
+        self.original_mute=new_muted
+        self.own_mute=locked and not new_muted
+        self.requested=locked
+        self.phase="sleep" if locked else "active"
+    def restore_retired(self):
+        remaining=[]
+        for ep,saved,own in self.retired:
+            try:
+                ep.SetMasterVolumeLevelScalar(saved,None)
+                if own:ep.SetMute(0,None)
+            except Exception:remaining.append((ep,saved,own))
+        self.retired=remaining
+        self.device_warning="이전 출력 장치 복원 대기" if remaining else ""
     def restore(self):
+        self.restore_retired()
         # Graceful shutdown restores only the endpoint we changed, including
         # its original mute state. Never unmute a pre-existing user mute.
         if self.endpoint is not None and self.saved is not None:
@@ -155,6 +195,8 @@ class AudioOutput:
         progress=0.
         try:
             # Do not create new endpoint objects at every 50 ms while fading.
+            self.refresh_endpoint(now,request_mute)
+            self.restore_retired()
             if self.endpoint is None:self.endpoint=self.endpoint_factory()
             ep=self.endpoint
             if request_mute!=self.requested:self.begin(request_mute,now,fade_out,fade_in)
@@ -177,8 +219,10 @@ class AudioOutput:
                 progress=1.
             volume=round(ep.GetMasterVolumeLevelScalar()*100)
             self.last={"volume":volume,"target_volume":round(self.saved*100) if self.saved is not None else volume,
-                       "muted":bool(ep.GetMute()),"phase":self.phase,"progress":round(progress,3),"error":""}
+                       "muted":bool(ep.GetMute()),"phase":self.phase,"progress":round(progress,3),"error":"","device_id":self.device_id,"device_warning":self.device_warning}
         except Exception as e:
+            # Recheck default device on the next tick. Preserve mute ownership.
+            self.last_device_check=-1e9
             # Preserve recovery bookkeeping for retry/normal shutdown.
             self.last={"volume":None,"target_volume":round(self.saved*100) if self.saved is not None else None,
                        "muted":None,"phase":"error","progress":0.,"error":"PC 오디오: "+str(e)[:180]}
