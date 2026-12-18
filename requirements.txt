@@ -3,3 +3,6 @@ opencv-python>=4.9,<5
 PyAudioWPatch>=0.2.12; sys_platform == 'win32'
 pycaw; sys_platform == 'win32'
 scipy>=1.11,<2
+
+discord.py>=2.3,<3; sys_platform == "win32"
+psutil>=5.9

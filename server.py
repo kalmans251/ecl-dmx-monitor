@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
+from speaker import Speaker
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
 from sleep_player import SleepPlayer
@@ -170,6 +171,8 @@ class Camera:
 class App:
     def __init__(self,cfg,schedule_path=None,melon_state_path=None):
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
+        self.speaker=Speaker(cfg)
+        self.audio.speaker=self.speaker
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}),schedule_path=schedule_path)
         self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput();self.player=SleepPlayer(bool(cfg.get('sleep_pause_melon',True)),**({'journal_path':melon_state_path} if melon_state_path is not None else {}))
@@ -211,6 +214,11 @@ class App:
                     out['guard']=self.guard.state()
                     out['transition']=transition_state(op,out,out['guard'])
                     self.output_state=out
+                    phase=out['phase']
+                    allowed=(phase in ('active','fading_in','fading_out') and not out.get('muted')
+                             and (phase=='fading_out' or not (op['mute_requested'] or hold or releasing)))
+                    fade=1-out['progress'] if phase=='fading_out' else out['progress'] if phase=='fading_in' else 1.
+                    self.speaker.permit(allowed,fade)
                 # Both fades share the transition time and configured duration.
                 # The LED stays dark during a pending playback resume. It also
                 # fades independently if audio fading is disabled/unavailable.
@@ -222,10 +230,11 @@ class App:
             if com is not None:com.CoUninitialize()
     def state(self):
         with self.output_lock: out=self.output_state.copy()
-        return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,
+        return {**self.engine.state(),'audio':self.audio.get(),'speaker':self.speaker.state(),'beat_ai':self.beat.get(),'gain':self.audio.gain,
                 'bass':self.audio.bass.get(),'output':out,'operation':self.operation.snapshot(),'detection':self.detector.state(),
                 'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
+        self.speaker.thread.start()
         for target in (self.engine.run,self.audio.run,self.beat.run,self.camera.run,self.detector.run,self.guard.run,self.run_operation):
             t=threading.Thread(target=target,daemon=True);t.start();self.threads.append(t)
             if target==self.run_operation:self.operation_thread=t
@@ -233,6 +242,7 @@ class App:
     def close(self):
         self.stop.set();self.detector.stop.set();self.audio.stop.set();self.beat.stop.set();self.camera.stop.set()
         if self.operation_thread is not None:self.operation_thread.join(timeout=3)
+        self.speaker.close()
         self.player.close()
         self.guard.close()
         if self.guard_thread is not None:self.guard_thread.join(timeout=2)
@@ -291,6 +301,7 @@ def handler(app):
                 if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError('JSON 요청 필요')
                 p=json.loads(self.rfile.read(n)); path=urlsplit(self.path).path
                 if path=='/api/control': app.engine.apply(p)
+                elif path=='/api/speaker': app.speaker.apply(p)
                 elif path=='/api/operation': app.operation.apply(p)
                 elif path=='/api/volume':
                     if not isinstance(p,dict) or set(p)!={'value'} or type(p['value']) is not int or not 0<=p['value']<=100: raise ValueError('볼륨 오류')
@@ -315,6 +326,7 @@ def main():
     cfg=json.loads((ROOT/'config.example.json').read_text()); path=Path(args.config)
     if path.exists(): cfg.update(json.loads(path.read_text(encoding='utf-8')))
     configure_camera(cfg, path, force=args.camera_setup, simulate=args.simulate)
+    cfg['_simulate']=args.simulate
     if args.simulate: cfg['dmx_enabled']=False
     if cfg['host'] not in ('127.0.0.1','localhost') and len(cfg['access_token'])<24: raise SystemExit('LAN 접속 시 access_token 24자 이상 필요')
     if not 0<=cfg['initial_brightness']<=100 or not 0<=cfg['universe']<=32767: raise SystemExit('설정 범위 오류')

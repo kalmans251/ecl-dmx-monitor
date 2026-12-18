@@ -174,10 +174,46 @@ $('beatPredict').onchange=()=>control({beat_predict:$('beatPredict').checked});
 $('beatAutoSync').onchange=()=>control({beat_auto_sync:$('beatAutoSync').checked});
 function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAutoSync'))$('beatAutoSync').checked=a.auto_sync!==false;$('beatLead').disabled=a.auto_sync!==false;$('effectiveLead').textContent=a.effective_lead_ms==null?'--':leadLabel(a.effective_lead_ms);$('phaseError').textContent=a.phase_error_ms==null?'--':leadLabel(a.phase_error_ms);if(!busy&&document.activeElement!==$('beatLead')){$('beatLead').value=a.lead_ms??40;$('beatLeadValue').textContent=leadLabel(a.lead_ms??40)}if(!busy&&document.activeElement!==$('beatPredict'))$('beatPredict').checked=a.predict_enabled!==false;$('predictionStatus').textContent=!a.predict_enabled?'검출 후 점등':a.prediction_locked?'예측 동기화':'BPM 안정화 대기';$('aiBpm').textContent=a.bpm??'--';$('aiBeat').textContent=a.beat_in_bar??'--';$('aiBars').textContent=a.fresh?a.bars:'--';$('aiStatus').textContent=a.status+' · '+a.device;$('aiInfer').textContent=a.infer_ms==null?'--':a.infer_ms+' ms';$('aiLag').textContent=a.lag_ms==null?'--':a.lag_ms+' ms';$('aiError').textContent=a.error||(!a.fresh?'AI 입력/박자 대기':'모델 추론 활성');}
 
+let spBusy=false;
+$('spOpen').onclick=()=>$('spPanel').showModal();
+$('spClose').onclick=()=>$('spPanel').close();
+async function sendSpeaker(action){
+ if(spBusy&&action!=='stop')return;
+ spBusy=true;
+ const payload={action,level:+$('spLevel').value,gain:+$('spGain').value};
+ try{await api('/api/speaker',payload);$('spError').textContent='';}
+ catch(e){msg(e.message);$('spError').textContent=e.message}
+ finally{spBusy=false}
+}
+$('spLive').onclick=()=>sendSpeaker('live');
+$('spTest').onclick=()=>sendSpeaker('test');
+$('spStop').onclick=()=>sendSpeaker('stop');
+for(const [id,action] of [['spLevel','volume'],['spGain','gain']]){
+ $(id).oninput=()=>$(id+'Out').textContent=$(id).value+'%';
+ $(id).onchange=()=>sendSpeaker(action);
+}
+function renderSpeaker(p){
+ if(!p)return;
+ const on=p.mode!=='off';
+ $('spOpen').classList.toggle('on',on);
+ $('spOpen').textContent=on?'● 스피커':p.error?'! 스피커':'◖ 스피커';
+ $('spAddress').textContent='RP-52P  ·  '+p.ip+'  ·  Opus 128 kbps';
+ $('spState').textContent=p.disabled?'시뮬레이션 · 송출 해제':p.status;
+ $('spDevice').textContent=(p.reported==null?'장치 상태 미확인':(p.broadcasting?'방송':'대기')+' · 장치 음량 '+p.reported+'%')+' · '+p.packets+' 프레임'+(p.ack?' · ACK':'');
+ if(p.error)$('spError').textContent=p.error;
+ for(const [id,val] of [['spLevel',p.level],['spGain',p.gain]]){
+   if(!spBusy&&document.activeElement!==$(id)){$(id).value=val;$(id+'Out').textContent=val+'%'}
+   $(id).disabled=p.disabled;
+ }
+ $('spLive').disabled=$('spTest').disabled=p.disabled||on||!p.permitted||spBusy;
+ $('spStop').disabled=p.disabled;
+ if(!on&&!p.disabled&&!p.permitted&&!p.error)$('spState').textContent='슬립 또는 PC 음소거 · 송출 대기';
+}
+
 async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
- renderBeat(s.beat_ai);renderOperation(s);
+ renderBeat(s.beat_ai);renderOperation(s);renderSpeaker(s.speaker);
  if(!busy&&s.bass&&document.activeElement!==$('bassSensitivity')){$('bassSensitivity').value=s.bass.sensitivity;$('bassSensitivityValue').textContent=s.bass.sensitivity.toFixed(1)+'×'}
  $('bassOriginal').classList.toggle('selected',s.mode===207);$('bassCompare').classList.toggle('selected',s.mode===211);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}

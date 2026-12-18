@@ -22,6 +22,7 @@ def display_edges(rate,n=FFT_SIZE,count=DISPLAY_BANDS):
 class Spectrum:
     def __init__(self, beat=None):
         self.beat=beat
+        self.speaker=None
         self.bass=BassDetector()
         self.lock=threading.Lock(); self.levels=[0.]*10; self.detail=[0.]*DISPLAY_BANDS
         self.updated=0.; self.error='오디오 연결 대기'; self.device=''; self.gain=1.
@@ -85,6 +86,7 @@ class Spectrum:
                             raw=stream.read(n,exception_on_overflow=False)
                             s=np.frombuffer(raw,dtype=np.int16).astype(np.float32).reshape(-1,channels).mean(axis=1)/32768
                             at=time.monotonic()
+                            if self.speaker is not None:self.speaker.push(s,rate)
                             if self.beat is not None:self.beat.push(s,rate)
                             # Keep the old 1024-sample capture/AI path. Only the
                             # separate bass analyzer uses 512-sample sub-blocks.
