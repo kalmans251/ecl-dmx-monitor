@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
+from speaker import SpeakerFeed
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
 from sleep_player import SleepPlayer
@@ -170,6 +171,8 @@ class Camera:
 class App:
     def __init__(self,cfg,schedule_path=None,melon_state_path=None):
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
+        self.speaker=SpeakerFeed()
+        self.audio.speaker=self.speaker
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}),schedule_path=schedule_path)
         self.detector=PersonDetector(self.camera,cfg); self.output=AudioOutput();self.player=SleepPlayer(bool(cfg.get('sleep_pause_melon',True)),**({'journal_path':melon_state_path} if melon_state_path is not None else {}))
@@ -210,6 +213,7 @@ class App:
                     out['player']=self.player.state()
                     out['guard']=self.guard.state()
                     out['transition']=transition_state(op,out,out['guard'])
+                    self.speaker.permit(not (op['mute_requested'] or hold or releasing))
                     self.output_state=out
                 # Both fades share the transition time and configured duration.
                 # The LED stays dark during a pending playback resume. It also
@@ -222,7 +226,7 @@ class App:
             if com is not None:com.CoUninitialize()
     def state(self):
         with self.output_lock: out=self.output_state.copy()
-        return {**self.engine.state(),'audio':self.audio.get(),'beat_ai':self.beat.get(),'gain':self.audio.gain,
+        return {**self.engine.state(),'audio':self.audio.get(),'speaker':self.speaker.state(),'beat_ai':self.beat.get(),'gain':self.audio.gain,
                 'bass':self.audio.bass.get(),'output':out,'operation':self.operation.snapshot(),'detection':self.detector.state(),
                 'camera':self.camera.status(),'camera_ip':self.cfg['camera_ip'],'artnet_ip':self.cfg['artnet_ip']}
     def start(self):
@@ -233,6 +237,7 @@ class App:
     def close(self):
         self.stop.set();self.detector.stop.set();self.audio.stop.set();self.beat.stop.set();self.camera.stop.set()
         if self.operation_thread is not None:self.operation_thread.join(timeout=3)
+        self.speaker.permit(False)
         self.player.close()
         self.guard.close()
         if self.guard_thread is not None:self.guard_thread.join(timeout=2)
