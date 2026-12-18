@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let token=sessionStorage.getItem('eclToken')||'',modes={},state=null,cameraUrl='',busy=0,opBusy=0;
 function headers(){return {'X-Access-Token':token,'Content-Type':'application/json'}}
-async function api(path,body){const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(6000),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){let j=await r.json();throw Error(j.error||r.status)}return r.json()}
+async function api(path,body){const r=await fetch(path,{headers:headers(),signal:AbortSignal.timeout(6000),...(body?{method:'POST',body:JSON.stringify(body)}:{})});if(!r.ok){if(path==='/api/speaker'&&r.status===404)throw Error(spMissing);let j=await r.json();throw Error(j.error||r.status)}return r.json()}
 function msg(s){$('message').textContent=s}
 function setToken(){const v=prompt('설정 파일 access_token (로컬 기본값 빈 값)',token);if(v!==null){token=v;sessionStorage.setItem('eclToken',v);loadModes();liveConnect()}}
 $('token').onclick=setToken;
@@ -174,6 +174,7 @@ $('beatPredict').onchange=()=>control({beat_predict:$('beatPredict').checked});
 $('beatAutoSync').onchange=()=>control({beat_auto_sync:$('beatAutoSync').checked});
 function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAutoSync'))$('beatAutoSync').checked=a.auto_sync!==false;$('beatLead').disabled=a.auto_sync!==false;$('effectiveLead').textContent=a.effective_lead_ms==null?'--':leadLabel(a.effective_lead_ms);$('phaseError').textContent=a.phase_error_ms==null?'--':leadLabel(a.phase_error_ms);if(!busy&&document.activeElement!==$('beatLead')){$('beatLead').value=a.lead_ms??40;$('beatLeadValue').textContent=leadLabel(a.lead_ms??40)}if(!busy&&document.activeElement!==$('beatPredict'))$('beatPredict').checked=a.predict_enabled!==false;$('predictionStatus').textContent=!a.predict_enabled?'검출 후 점등':a.prediction_locked?'예측 동기화':'BPM 안정화 대기';$('aiBpm').textContent=a.bpm??'--';$('aiBeat').textContent=a.beat_in_bar??'--';$('aiBars').textContent=a.fresh?a.bars:'--';$('aiStatus').textContent=a.status+' · '+a.device;$('aiInfer').textContent=a.infer_ms==null?'--':a.infer_ms+' ms';$('aiLag').textContent=a.lag_ms==null?'--':a.lag_ms+' ms';$('aiError').textContent=a.error||(!a.fresh?'AI 입력/박자 대기':'모델 추론 활성');}
 
+const spMissing='스피커 API를 찾을 수 없습니다. 최신 프로젝트 폴더에서 기존 server.py를 종료 후 다시 실행하고 새로고침하세요.';
 let spBusy=false;
 $('spOpen').onclick=()=>$('spPanel').showModal();
 $('spClose').onclick=()=>$('spPanel').close();
@@ -193,7 +194,16 @@ for(const [id,action] of [['spLevel','volume'],['spGain','gain']]){
  $(id).onchange=()=>sendSpeaker(action);
 }
 function renderSpeaker(p){
- if(!p)return;
+ if(!p){
+   $('spState').textContent='서버 업데이트 확인 필요';
+   $('spDevice').textContent='스피커 API 없음';
+   $('spError').textContent=spMissing;
+   $('spOpen').classList.remove('on');
+   $('spOpen').textContent='! 스피커';
+   for(const id of ['spLevel','spGain','spTest','spLive','spStop'])$(id).disabled=true;
+   return;
+ }
+ if($('spError').textContent===spMissing)$('spError').textContent='';
  const on=p.mode!=='off';
  $('spOpen').classList.toggle('on',on);
  $('spOpen').textContent=on?'● 스피커':p.error?'! 스피커':'◖ 스피커';
@@ -213,7 +223,7 @@ function renderSpeaker(p){
 async function poll(){try{
  state=await api('/api/state');const s=state;
  $('serverBadge').textContent='● Online';$('serverBadge').classList.remove('offline');
- renderBeat(s.beat_ai);renderOperation(s);renderSpeaker(s.speaker);
+ renderSpeaker(s.speaker);renderBeat(s.beat_ai);renderOperation(s);
  if(!busy&&s.bass&&document.activeElement!==$('bassSensitivity')){$('bassSensitivity').value=s.bass.sensitivity;$('bassSensitivityValue').textContent=s.bass.sensitivity.toFixed(1)+'×'}
  $('bassOriginal').classList.toggle('selected',s.mode===207);$('bassCompare').classList.toggle('selected',s.mode===211);
   for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}

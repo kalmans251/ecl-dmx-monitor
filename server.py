@@ -284,6 +284,7 @@ def handler(app):
                 name,typ=static[path]; return self.reply(200,(ROOT/'static'/name).read_bytes(),typ+'; charset=utf-8')
             if not self.allowed(): return
             if path=='/api/live': return self.live_stream()
+            if path=='/api/speaker': return self.reply(200,app.speaker.state())
             if path=='/api/state': return self.reply(200,app.state())
             if path=='/api/modes': return self.reply(200,MODES)
             if path=='/api/camera-detection':
@@ -333,6 +334,7 @@ def main():
     checkpoint=Path(cfg.get('beat_ai_checkpoint','models/beat_this_live.ckpt'))
     cfg['beat_ai_checkpoint']=str(checkpoint if checkpoint.is_absolute() else ROOT/checkpoint)
     app=App(cfg,schedule_path=path.with_name(path.stem+'.schedule.json'),melon_state_path=path.with_name(path.stem+'.melon-state.json')); server=ThreadingHTTPServer((cfg['host'],cfg['port']),handler(app)); app.start()
+    print(f'RP-52P API ready · {ROOT} · PID {os.getpid()}',flush=True)
     print(f"ECL DMX Monitor: http://{cfg['host']}:{cfg['port']} / DMX {'ON' if cfg['dmx_enabled'] else 'SIMULATION'}",flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass

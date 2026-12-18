@@ -5,11 +5,11 @@
   <div id="spAddress">RP-52P</div>
   <div class="spReadout"><b id="spState">연결 대기</b><span id="spDevice"></span></div>
   <label for="spLevel">스피커 음량 <output id="spLevelOut">15%</output></label>
-  <input id="spLevel" type="range" min="0" max="100" value="15">
+  <input id="spLevel" disabled type="range" min="0" max="100" value="15">
   <label for="spGain">PC 송출 게인 <output id="spGainOut">10%</output></label>
-  <input id="spGain" type="range" min="0" max="100" value="10">
+  <input id="spGain" disabled type="range" min="0" max="100" value="10">
   <p>멜론과 시스템 알림 등 PC 전체 소리가 같은 그룹으로 전송됩니다. 창을 닫아도 송출은 유지됩니다.</p>
-  <div class="spActions"><button id="spTest">3초 테스트</button><button id="spLive">PC 소리 송출</button><button id="spStop">■ 정지</button></div>
+  <div class="spActions"><button id="spTest" disabled>3초 테스트</button><button id="spLive" disabled>PC 소리 송출</button><button id="spStop" disabled>■ 정지</button></div>
   <div id="spError" role="status"></div>
 </dialog>
 <nav class="sidebar" aria-label="메뉴"><a href="#dashboard" class="nav-link active"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v11h-6v-7H9v7H3z"/></svg><b>대시보드</b><small>Dashboard</small></a><a href="#cameraPanel" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg><b>CCTV</b></a><a href="#lightingPanel" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6m-5 4h4M8 15c0-2-4-3-4-7a8 8 0 0 1 16 0c0 4-4 5-4 7"/></svg><b>DMX LED</b></a><a href="#autoPanel" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10M6 5a9 9 0 1 0 12 0"/></svg><b>자동 운전</b><small>Auto Mode</small></a><a href="#analysisPanel" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V13m5 7V8m6 12V3m5 17V11"/></svg><b>AI / FFT</b></a><button id="settingsJump" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2"/></svg><b>설정</b><small>Settings</small></button></nav>
