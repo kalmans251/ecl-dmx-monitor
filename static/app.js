@@ -110,8 +110,27 @@ $('bassSensitivity').onchange=()=>control({bass_sensitivity:+$('bassSensitivity'
 function renderBass(b,extra){$('bassHits').textContent='저음 타격 '+(b?.count||0)+'회';$('bassRms').textContent=b?.fresh?'RMS '+b.rms.toFixed(4):'RMS —';status('bassState',extra?'HALF BEAT':b?.fresh&&b.age_ms!=null&&b.age_ms<100?'BASS HIT':b?.fresh?'LISTENING':'대기',!!extra);$('bassError').textContent=b?.error||'강한 반박자만 추가 점등 · 전체 AI 입력 유지'}
 $('outputSwitch').onchange=()=>control({output_enabled:$('outputSwitch').checked});
 $('off').onclick=()=>control({mode:0});
-const fields=[['brightness','%'],['speed','×'],['gain','×'],['volume','%']];
-for(const [id,suffix] of fields){const el=$(id);el.oninput=()=>$(id+'Value').textContent=el.value+suffix;el.onchange=async()=>{if(id==='volume'){busy++;try{await api('/api/volume',{value:+el.value});msg('PC 출력 볼륨 설정')}catch(e){msg(e.message)}finally{busy--}}else control({[id]:+el.value})}}
+const fields=[['brightness','%'],['speed','×'],['gain','×']];
+for(const [id,suffix] of fields){const el=$(id);el.oninput=()=>$(id+'Value').textContent=el.value+suffix;el.onchange=()=>control({[id]:+el.value})}
+// Coalesce slider events so the PC and PoE volume follow the drag without
+// concurrent writes or stale polling values overwriting the user's input.
+let volumeSending=false,volumeDragging=false,pendingVolume=null;
+$('volume').onpointerdown=()=>{volumeDragging=true};
+window.addEventListener('pointerup',()=>{volumeDragging=false});
+window.addEventListener('pointercancel',()=>{volumeDragging=false});
+$('volume').oninput=()=>{pendingVolume=+$('volume').value;$('volumeValue').textContent=pendingVolume+'%';flushVolume()};
+async function flushVolume(){
+ if(volumeSending)return;
+ volumeSending=true;
+ try{
+   while(pendingVolume!==null){
+     const value=pendingVolume;pendingVolume=null;
+     await api('/api/volume',{value});
+   }
+   msg('PC / PoE 스피커 음량 설정');
+ }catch(e){pendingVolume=null;msg(e.message)}
+ finally{volumeSending=false}
+}
 const opFields={autoEnabled:'auto',sleepEnabled:'sleep_enabled',muteSleep:'mute_sleep',blackoutSleep:'blackout_sleep',wakeDelay:'wake_delay',sleepDelay:'sleep_delay',fadeOut:'fade_out',fadeIn:'fade_in'};
 async function operation(p){opBusy++;try{await api('/api/operation',p);msg('운전 설정 적용')}catch(e){msg(e.message)}finally{opBusy--}}
 for(const [id,key] of Object.entries(opFields))$(id).onchange=()=>operation({[key]:$(id).type==='checkbox'?$(id).checked:+$(id).value});
@@ -175,7 +194,7 @@ $('beatAutoSync').onchange=()=>control({beat_auto_sync:$('beatAutoSync').checked
 function renderBeat(a){if(!a)return;if(!busy&&document.activeElement!==$('beatAutoSync'))$('beatAutoSync').checked=a.auto_sync!==false;$('beatLead').disabled=a.auto_sync!==false;$('effectiveLead').textContent=a.effective_lead_ms==null?'--':leadLabel(a.effective_lead_ms);$('phaseError').textContent=a.phase_error_ms==null?'--':leadLabel(a.phase_error_ms);if(!busy&&document.activeElement!==$('beatLead')){$('beatLead').value=a.lead_ms??40;$('beatLeadValue').textContent=leadLabel(a.lead_ms??40)}if(!busy&&document.activeElement!==$('beatPredict'))$('beatPredict').checked=a.predict_enabled!==false;$('predictionStatus').textContent=!a.predict_enabled?'검출 후 점등':a.prediction_locked?'예측 동기화':'BPM 안정화 대기';$('aiBpm').textContent=a.bpm??'--';$('aiBeat').textContent=a.beat_in_bar??'--';$('aiBars').textContent=a.fresh?a.bars:'--';$('aiStatus').textContent=a.status+' · '+a.device;$('aiInfer').textContent=a.infer_ms==null?'--':a.infer_ms+' ms';$('aiLag').textContent=a.lag_ms==null?'--':a.lag_ms+' ms';$('aiError').textContent=a.error||(!a.fresh?'AI 입력/박자 대기':'모델 추론 활성');}
 
 const spMissing='스피커 API를 찾을 수 없습니다. 최신 프로젝트 폴더에서 기존 server.py를 종료 후 다시 실행하고 새로고침하세요.';
-let spBusy=false;
+let spBusy=false,spWorkerError='';
 $('spOpen').onclick=()=>$('spPanel').showModal();
 $('spClose').onclick=()=>$('spPanel').close();
 async function sendSpeaker(action){
@@ -206,11 +225,13 @@ function renderSpeaker(p){
  if($('spError').textContent===spMissing)$('spError').textContent='';
  const on=p.mode!=='off';
  $('spOpen').classList.toggle('on',on);
- $('spOpen').textContent=on?'● 스피커':p.error?'! 스피커':'◖ 스피커';
+ $('spOpen').textContent=p.error?'! 스피커':on?'● 스피커':'◖ 스피커';
  $('spAddress').textContent='RP-52P  ·  '+p.ip+'  ·  Opus 128 kbps';
- $('spState').textContent=p.disabled?'시뮬레이션 · 송출 해제':p.status;
+ $('spState').textContent=p.disabled?'시뮬레이션 · 송출 해제':p.status+(p.mode==='live'&&p.effective_gain!=null?' · 적용 게인 '+p.effective_gain+'%':'');
  $('spDevice').textContent=(p.reported==null?'장치 상태 미확인':(p.broadcasting?'방송':'대기')+' · 장치 음량 '+p.reported+'%')+' · '+p.packets+' 프레임'+(p.ack?' · ACK':'');
  if(p.error)$('spError').textContent=p.error;
+ else if(spWorkerError&&$('spError').textContent===spWorkerError)$('spError').textContent='';
+ spWorkerError=p.error||'';
  for(const [id,val] of [['spLevel',p.level],['spGain',p.gain]]){
    if(!spBusy&&document.activeElement!==$(id)){$(id).value=val;$(id+'Out').textContent=val+'%'}
    $(id).disabled=p.disabled;
@@ -226,8 +247,12 @@ async function poll(){try{
  renderSpeaker(s.speaker);renderBeat(s.beat_ai);renderOperation(s);
  if(!busy&&s.bass&&document.activeElement!==$('bassSensitivity')){$('bassSensitivity').value=s.bass.sensitivity;$('bassSensitivityValue').textContent=s.bass.sensitivity.toFixed(1)+'×'}
  $('bassOriginal').classList.toggle('selected',s.mode===207);$('bassCompare').classList.toggle('selected',s.mode===211);
-  for(const [id,suffix] of fields){const value=id==='volume'?s.output.volume:s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
+ for(const [id,suffix] of fields){const value=s[id];if(value!=null&&!busy&&document.activeElement!==$(id)){$(id).value=value;$(id+'Value').textContent=value+suffix}}
  $('volume').disabled=s.output.volume==null||s.output.phase!=='active'||s.operation.mute_requested;
+ if((!volumeSending&&!volumeDragging)||$('volume').disabled){
+   if(s.output.volume!=null)$('volume').value=s.output.volume;
+   $('volumeValue').textContent=s.output.volume==null?'—':s.output.volume+'%';
+ }
  if(!busy){if(document.activeElement!==$('modeSelect'))$('modeSelect').value=s.mode;if(document.activeElement!==$('outputSwitch'))$('outputSwitch').checked=s.output_enabled}
  $('audioStatus').textContent=s.audio.error||(s.audio.fresh?s.audio.device:'오디오 신호 대기');
  status('audioSummary',s.audio.fresh?'수신 중':'대기',s.audio.fresh);status('beatSummary',s.beat_ai?.fresh?'추적 중':'대기',!!s.beat_ai?.fresh);

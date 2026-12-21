@@ -3,7 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from effects import Show, NAMES, LINE_ADDR, ROWS, BLACK, hue, AUTO_MODES, clamp
-from speaker import Speaker
+from speaker import Speaker, output_permission
 from audio import Spectrum, volume
 from auto_operation import Operation, PersonDetector, AudioOutput
 from sleep_player import SleepPlayer
@@ -171,7 +171,7 @@ class Camera:
 class App:
     def __init__(self,cfg,schedule_path=None,melon_state_path=None):
         self.cfg=cfg; self.beat=BeatTracker(cfg); self.audio=Spectrum(self.beat)
-        self.speaker=Speaker(cfg)
+        self.speaker=Speaker(cfg, auto_live=cfg.get("speaker_auto_live", True))
         self.audio.speaker=self.speaker
         self.engine=Engine(cfg,self.audio); self.camera=Camera(cfg['camera_url'],cfg.get('camera_capture_fps',20))
         self.stop=threading.Event(); self.operation=Operation(cfg.get('operation',{}),schedule_path=schedule_path)
@@ -214,11 +214,9 @@ class App:
                     out['guard']=self.guard.state()
                     out['transition']=transition_state(op,out,out['guard'])
                     self.output_state=out
-                    phase=out['phase']
-                    allowed=(phase in ('active','fading_in','fading_out') and not out.get('muted')
-                             and (phase=='fading_out' or not (op['mute_requested'] or hold or releasing)))
-                    fade=1-out['progress'] if phase=='fading_out' else out['progress'] if phase=='fading_in' else 1.
-                    self.speaker.permit(allowed,fade)
+                    # Scale the network stream by the actual endpoint volume,
+                    # including its existing ramp (no extra fade multiplier).
+                    self.speaker.permit(*output_permission(out,op['mute_requested'] or hold or releasing))
                 # Both fades share the transition time and configured duration.
                 # The LED stays dark during a pending playback resume. It also
                 # fades independently if audio fading is disabled/unavailable.

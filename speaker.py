@@ -44,8 +44,18 @@ def adapter_mac(pc, override):
     return mac
 
 
+def output_permission(out, blocked):
+    """Scale the network stream by the actual PC output, including its ramp."""
+    master=out.get('volume')
+    phase=out.get('phase')
+    allowed=(master is not None and master>0 and out.get('muted') is False
+             and phase in ('active','fading_in','fading_out')
+             and (phase=='fading_out' or not blocked))
+    return allowed, master/100 if allowed else 0.
+
+
 class Speaker:
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, auto_live=False):
         self.disabled = cfg.get('_simulate', False)
         self.pc = str(ipaddress.IPv4Address(cfg.get('speaker_pc_ip','192.168.1.31')))
         self.ip = str(ipaddress.IPv4Address(cfg.get('speaker_ip','192.168.1.104')))
@@ -54,22 +64,23 @@ class Speaker:
         self.halt = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.blocks = deque(maxlen=10)
-        self.mode = 'off'
+        self.mode = 'live' if auto_live and not self.disabled else 'off'
         self.action = None
         self.level = 15
         self.gain = 10
         self.until = 0
-        self.fade = 0
-        self.status = '꺼짐'
+        self.output_scale = 0.
+        self.status = 'PC 소리 대기' if self.mode=='live' else '꺼짐'
         self.error = ''
         self.report = None
         self.ack = None
         self.count = 0
 
-    def permit(self, allowed, fade):
+    def permit(self, allowed, output_scale):
         with self.lock:
+            allowed = allowed and not self.disabled
             self.until = time.monotonic()+.6 if allowed else 0
-            self.fade = fade
+            self.output_scale = max(0., min(1., output_scale)) if allowed else 0.
             if not allowed:
                 self.blocks.clear()
 
@@ -117,6 +128,7 @@ class Speaker:
             return dict(ip=self.ip, mode=self.mode, status=self.status, error=self.error,
                         level=self.level, gain=self.gain, disabled=self.disabled,
                         permitted=time.monotonic()<self.until, packets=self.count,
+                        effective_gain=round(self.gain*self.output_scale,1) if self.mode=='live' and time.monotonic()<self.until else 0.,
                         reported=self.report[1] if fresh else None, ack=self.ack,
                         broadcasting=self.report[2]==9 if fresh else None)
 
@@ -128,7 +140,12 @@ class Speaker:
     def run(self):
         while not self.halt.is_set():
             with self.lock:
-                pending=self.action is not None or self.mode!='off'
+                # Auto-live is armed at boot, but do not open the network
+                # interface until playback is permitted by the operation worker.
+                pending=(self.action is not None or self.mode=='test' or
+                         (self.mode=='live' and time.monotonic()<self.until))
+                if not pending and self.mode=='live' and not self.error:
+                    self.status='슬립 또는 PC 음소거 · 송출 대기'
             if not pending:
                 self.halt.wait(.03)
                 continue
@@ -140,12 +157,16 @@ class Speaker:
                 with self.lock:
                     self.error=str(exc)[:220]
                     self.status='오류'
-                    self.mode='off'
+                    # Retain the user's live intent if the NIC/socket/codec
+                    # is not ready at startup, and retry without a busy loop.
+                    retry=self.mode=='live'
+                    if not retry:
+                        self.mode='off'
                     self.blocks.clear()
-                    if self.action!='stop':
+                    if self.action!='stop' or link is None or link.sock is None:
                         self.action=None
-                    elif link is None or link.sock is None:
-                        self.action=None
+                if retry:
+                    self.halt.wait(1.)
             finally:
                 if link is not None: link.close()
 
@@ -165,7 +186,7 @@ class Speaker:
                 with self.lock:
                     action,self.action=self.action,None
                     mode,level,gain=self.mode,self.level,self.gain
-                    allowed,fade=now<self.until,self.fade
+                    allowed,output_scale=now<self.until,self.output_scale
                     batch=list(self.blocks)
                     self.blocks.clear()
                 if action=='stop':
@@ -176,6 +197,7 @@ class Speaker:
                 if action=='volume':
                     link.open()
                     link.send(wire.volume,level)
+                    with self.lock:self.error=''
                     idle_until=now+.75
                 link.poll()
                 with self.lock:
@@ -219,6 +241,7 @@ class Speaker:
                     if codec is None:
                         codec=stack.enter_context(wire.encoder())
                     link.send(wire.start,level)
+                    with self.lock:self.error=''
                     started=True
                     deadline=time.monotonic()+.19
                     lead=True
@@ -239,7 +262,7 @@ class Speaker:
                     tone+=1
                 else:
                     pcm=(queue.popleft() if queue else np.zeros(960))*32767*gain/100
-                data=np.clip(pcm*fade,-32768,32767).astype('<i2').tobytes()
+                data=np.clip(pcm*output_scale,-32768,32767).astype('<i2').tobytes()
                 link.send(wire.audio,codec(data))
                 self.count+=1
                 self.status='테스트음 송신' if mode=='test' else 'PC 소리 송신'
